@@ -1,0 +1,6 @@
+/Manifest*.toml
+/test/Manifest*.toml
+/docs/Manifest*.toml
+/LocalPreferences.toml
+__pycache__/
+*.log

@@ -1,0 +1,63 @@
+# Reference fixtures
+
+Synthetic models with random weights plus reference outputs from deepmd-kit.
+Running the tests needs no Python. No upstream model data is included.
+
+- `models/<name>.dp`: models in deepmd-kit's backend-neutral format. Each is an
+  HDF5 file with a `json` attribute describing the model tree; arrays live in
+  the `variable_NNNN` datasets that the tree references.
+- `references.h5`: structures under `configs/<structure>` and outputs under
+  `models/<model>/<structure>`.
+- `generate_fixtures.py`: regenerates both. It needs deepmd-kit >= 3.2 with
+  PyTorch, for example the `dpmolly` micromamba environment:
+
+  ```bash
+  ~/micromamba/envs/dpmolly/bin/python generate_fixtures.py
+  ```
+
+## Models
+
+All models use type map `["O", "H", "C"]`, rcut 4 Å, rcut_smth 0.5 Å, Float64,
+residual time-step layers, and a 32-32-32 energy fitting net.
+
+| Model | Descriptor |
+|---|---|
+| `se_e2_a` | se_e2_a, sel `[16, 28, 10]`, embedding 8-16-32, axis_neuron 4 |
+| `se_e2_a_two_side` | same with `type_one_side = false`: one embedding net per type pair |
+| `se_e2_r` | radial-only se_e2_r |
+| `se_e3` | three-body se_e3 (se_t) |
+| `dpa1` | DPA-1 (se_atten), sel 54, 2 attention layers, `tebd_input_mode = "concat"` |
+| `se_atten_v2` | se_atten_v2 (strip type embedding, smooth) |
+| `hybrid` | se_e2_a (4 Å) + se_e2_r (3 Å, sel `[8, 14, 6]`) |
+
+The descriptor statistics (`davg`, `dstd`) and output biases (`bias_atom_e`,
+`out_bias`) are random and nonzero so they affect the results. They keep the
+structure deepmd-kit produces, which preserves rotational invariance:
+`davg = [r, 0, 0, 0]` and `dstd = [r, a, a, a]`. Values vary by neighbor-type
+section as well as center type, which trained models do not, to test the slot
+indexing.
+
+## Structures
+
+| Structure | What it tests |
+|---|---|
+| `small_cubic` | 5 Å cell, smaller than 2 × rcut: several images of an atom are neighbors |
+| `triclinic` | skewed cell; three atoms lie outside the cell |
+| `large_cubic` | 11 Å cell, 106 atoms |
+| `single_type` | only H present |
+| `dense_overflow` | more neighbors than `sel`, so deepmd's distance sort and truncation decide the result |
+| `isolated` | no neighbors at all: every neighbor slot is padding |
+| `cluster` | nonperiodic (no `cell` dataset) |
+
+## Outputs
+
+Each `models/<model>/<structure>` group has `energy`, `force` (natoms × 3),
+`virial` (3 × 3), `atom_energy`, `atom_virial` (natoms × 3 × 3) from the
+PyTorch backend. `energy_dpmodel` is the same energy from the NumPy backend,
+which returns NaN for forces and virials. The two energies agree to 1.4e-14 eV,
+and the generator checks forces against central differences (worst error
+1.3e-9 eV/Å).
+
+Units are Å, eV, eV/Å; the virial is in eV and is not divided by volume.
+Arrays are stored row-major, so Julia's HDF5.jl reads them with reversed axes:
+`coord` is 3 × natoms and 3 × 3 tensors come back transposed.
