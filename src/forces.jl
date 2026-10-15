@@ -16,24 +16,12 @@ per-atom virials (3 × 3 × natoms) when `atomic`.
 """
 function forces_virial(G::AbstractArray{T, 3}, nb::PaddedNeighbors, order::AtomOrder;
                        atomic::Bool=false) where {T}
-    nnei, nat = size(nb.index)
+    nat = size(nb.index, 2)
     parts = map_chunks(nat) do atoms
         F = zeros(T, 3, nat)
         W = zeros(T, 3, 3)
         Wat = atomic ? zeros(T, 3, 3, nat) : nothing
-        for s in atoms, k in 1:nnei
-            iszero(nb.mask[k, s]) && continue
-            j = nb.index[k, s]
-            for a in 1:3
-                F[a, s] += G[a, k, s]
-                F[a, j] -= G[a, k, s]
-            end
-            for b in 1:3, a in 1:3
-                w = -nb.D[a, k, s] * G[b, k, s]
-                W[a, b] += w
-                atomic && (Wat[a, b, j] += w)
-            end
-        end
+        accumulate_pairs!(F, W, Wat, G, nb.D, nb.index, nb.mask, atoms)
         (F, W, Wat)
     end
     F = sum(p[1] for p in parts)
@@ -42,4 +30,23 @@ function forces_virial(G::AbstractArray{T, 3}, nb::PaddedNeighbors, order::AtomO
     atomic || return (; forces, virial=W)
     Wat = sum(p[3] for p in parts)
     return (; forces, virial=W, atom_virial=Wat[:, :, order.iperm])
+end
+
+function accumulate_pairs!(F::Matrix{T}, W::Matrix{T}, Wat::Union{Nothing, Array{T, 3}},
+                           G::AbstractArray{T, 3}, D::Array{T, 3}, index::Matrix{Int},
+                           mask::Matrix{T}, atoms) where {T}
+    @inbounds for s in atoms, k in axes(index, 1)
+        iszero(mask[k, s]) && continue
+        j = index[k, s]
+        for a in 1:3
+            F[a, s] += G[a, k, s]
+            F[a, j] -= G[a, k, s]
+        end
+        for b in 1:3, a in 1:3
+            w = -D[a, k, s] * G[b, k, s]
+            W[a, b] += w
+            Wat === nothing || (Wat[a, b, j] += w)
+        end
+    end
+    return F
 end

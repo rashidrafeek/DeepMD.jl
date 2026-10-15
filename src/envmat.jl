@@ -1,6 +1,18 @@
 # The smooth environment matrix, computed from padded pair displacements.
 
 """
+    per_atom(stat, types)
+
+Per-type statistics or biases (types along the last axis) gathered for each atom. Marked
+non-differentiable rather than wrapped in an `ignore_derivatives` closure: with some
+packages loaded (Distributions, through Molly), Zygote mishandles such closures in
+precompiled package code.
+"""
+per_atom(stat::AbstractVector, types) = stat[types]
+per_atom(stat::AbstractArray{<:Any, 3}, types) = stat[:, :, types]
+ChainRulesCore.@non_differentiable per_atom(::Any, ::Any)
+
+"""
     smooth_weight(r, rmin, rmax)
 
 deepmd-kit's quintic switch: 1 below `rmin`, 0 above `rmax`, with continuous first and

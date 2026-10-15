@@ -8,7 +8,10 @@ Running the tests needs no Python. No upstream model data is included.
   the `variable_NNNN` datasets that the tree references.
 - `references.h5`: structures under `configs/<structure>` and outputs under
   `models/<model>/<structure>`.
-- `generate_fixtures.py`: regenerates both. It needs deepmd-kit >= 3.2 with
+- `models/lj_binary.dp` and `lj_reference.h5`: a small model trained on a binary
+  Lennard-Jones liquid, for Molly simulations. See `lj/README.md`.
+- `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary`) and
+  `references.h5`. It needs deepmd-kit >= 3.2 with
   PyTorch, for example the `dpmolly` micromamba environment:
 
   ```bash

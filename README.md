@@ -1,0 +1,103 @@
+# DeepMDMolly
+
+A native Julia implementation of [deepmd-kit](https://github.com/deepmodeling/deepmd-kit)
+(DeePMD) energy models. It loads models saved in deepmd-kit's `.dp` format and evaluates
+them through the [AtomsCalculators](https://github.com/JuliaMolSim/AtomsCalculators.jl)
+interface or as a [Molly](https://github.com/JuliaMolSim/Molly.jl) interaction. No Python
+is needed at run time. For the Python-backed wrapper, see DeepMD.jl.
+
+**Status:** inference with the `se_e2_a` descriptor (with `type_one_side` either way) and
+energy fitting. Results match deepmd-kit to about 1e-15 in Float64. Other descriptors fail
+to load with an error naming them.
+
+## Models
+
+The `.dp` file is deepmd-kit's backend-neutral format. Convert a PyTorch model with
+
+```bash
+dp convert-backend model.pth model.dp
+```
+
+TensorFlow graphs convert the same way if they embed their training script (recent
+deepmd-kit versions do).
+
+## Usage
+
+### AtomsCalculators
+
+```julia
+using DeepMDMolly, AtomsBase, AtomsCalculators, Unitful
+
+pot = DeepPotential("model.dp")
+box = ([10.0, 0, 0]u"Å", [0, 10.0, 0]u"Å", [0, 0, 10.0]u"Å")
+sys = periodic_system([Atom(:O, [0.0, 0, 0]u"Å"), Atom(:H, [0.96, 0, 0]u"Å")], box)
+(; energy, forces, virial) = AtomsCalculators.energy_forces_virial(sys, pot)
+```
+
+Species are matched to the model's type map by their symbols. Systems must be fully
+periodic or fully nonperiodic.
+
+### Molly
+
+```julia
+using Molly, DeepMDMolly
+
+pot = DeepPotential("model.dp")
+sys = System(; atoms, coords, boundary, velocities,
+             atoms_data=[AtomData(element="O"), ...],   # elements from the type map
+             general_inters=(pot,))
+simulate!(sys, VelocityVerlet(dt=0.001u"ps"), 10_000)
+```
+
+- `atoms_data` must give each atom an element in the model's type map.
+- The potential finds its own neighbors, including all periodic images within the cutoff,
+  so Molly needs no neighbor finder for it. Candidate neighbors within `rcut + skin` are
+  reused until an atom moves more than `skin / 2` or the box changes
+  (`DeepPotential(path; skin=1.0)`, in Å).
+- The virial is provided, so the Berendsen, C-rescale and Monte Carlo barostats work.
+- Units are converted to the system's (nm and kJ/mol by default). Unitless systems are
+  taken to be in nm and kJ/mol, as elsewhere in Molly.
+
+### Lower level
+
+```julia
+r = evaluate(pot, coords, cell, types; atomic=true)
+```
+
+This mirrors deepmd-kit's `DeepPot.eval`, in Å and eV. `coords` is 3 × natoms, `cell` has
+the lattice vectors as columns (or is `nothing`), and `types` are 1-based indices into the
+type map. It returns the energy, forces, virial, and with `atomic = true` per-atom
+energies and virials.
+
+Virials follow Molly and AtomsCalculators, `W = Σ r ⊗ f`. deepmd-kit stores the
+transpose: the total virial is symmetric, but per-atom virials are not.
+
+`load_model(path)` returns the model as a Lux layer with its parameters and state,
+`(model, ps, st)`.
+
+## Derivatives and performance
+
+Forces and virials come from hand-written derivatives of the model. The default
+`backend=nothing` uses them, and a force evaluation costs about 3× an energy
+evaluation. Atoms are processed in chunks that run in parallel on Julia's threads (start
+Julia with `-t`).
+
+For a 2862-atom system with a small se_e2_a model (sel 54, embedding 8-16-32), forces take
+about 280 ms on 1 thread and 120 ms on 6 (`dev/benchmarks/scaling.jl`).
+
+A DifferentiationInterface backend can be used instead, e.g. `backend=AutoZygote()`. Two
+known issues:
+- On Julia 1.13, Zygote fails on this package's code once Molly is loaded (the trigger is
+  Distributions, a Molly dependency). Keep the default backend with Molly.
+- Enzyme needs runtime activity:
+  `AutoEnzyme(; mode=Enzyme.set_runtime_activity(Enzyme.Reverse))`.
+
+## Tests
+
+`test/fixtures` holds models with random weights and a small trained model, with
+reference outputs from deepmd-kit's PyTorch backend, so the tests need no Python. Run
+the Enzyme tests too with `DEEPMDMOLLY_TEST_ENZYME=true`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

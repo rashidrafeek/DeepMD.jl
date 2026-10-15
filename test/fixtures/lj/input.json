@@ -1,0 +1,44 @@
+{
+  "model": {
+    "type_map": ["Ar", "Kr"],
+    "descriptor": {
+      "type": "se_e2_a",
+      "rcut": 6.0,
+      "rcut_smth": 1.0,
+      "sel": [24, 24],
+      "neuron": [8, 16, 32],
+      "axis_neuron": 8,
+      "resnet_dt": false,
+      "seed": 1
+    },
+    "fitting_net": {
+      "neuron": [32, 32, 32],
+      "resnet_dt": true,
+      "seed": 1
+    }
+  },
+  "learning_rate": {
+    "type": "exp",
+    "start_lr": 0.002,
+    "stop_lr": 1e-5,
+    "decay_steps": 500
+  },
+  "loss": {
+    "type": "ener",
+    "start_pref_e": 0.02,
+    "limit_pref_e": 2,
+    "start_pref_f": 1000,
+    "limit_pref_f": 1,
+    "start_pref_v": 0.02,
+    "limit_pref_v": 1
+  },
+  "training": {
+    "training_data": {"systems": ["data/train"], "batch_size": 1},
+    "validation_data": {"systems": ["data/valid"], "batch_size": 1},
+    "numb_steps": 20000,
+    "seed": 1,
+    "disp_file": "lcurve.out",
+    "disp_freq": 1000,
+    "save_freq": 20000
+  }
+}

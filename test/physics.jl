@@ -26,6 +26,17 @@ energy_at(pot, x, cell, types) = evaluate(pot, x, cell, types; forces=false).ene
     @test r.virial ≈ W_fd atol = 1e-8
 end
 
+@testset "AD backends agree with the built-in derivatives" begin
+    (; x, cell, types) = fixture_config("triclinic")
+    for name in SUPPORTED_MODELS
+        r = evaluate(DeepPotential(model_path(name)), x, cell, types)
+        rz = evaluate(DeepPotential(model_path(name); backend=AutoZygote()), x, cell, types)
+        @test rz.energy ≈ r.energy rtol = 1e-12
+        @test rz.forces ≈ r.forces atol = 1e-12
+        @test rz.virial ≈ r.virial atol = 1e-12
+    end
+end
+
 @testset "invariances" begin
     pot = DeepPotential(model_path("se_e2_a"); skin=0.0)
     (; x, cell, types) = fixture_config("triclinic")

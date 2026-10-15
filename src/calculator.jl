@@ -2,27 +2,34 @@
 # through `evaluate` and the AtomsCalculators interface.
 
 # Candidate neighbors from the last rebuild, reused while no atom has moved more than
-# skin / 2 and the cell is unchanged.
+# skin / 2 and the cell is unchanged. Also the last structure's energy, since Molly asks
+# for the energy of the structure whose forces it has just computed.
 mutable struct NeighborCache{T}
     candidates::Union{Nothing, Candidates}
     x_ref::Matrix{T}
     cell_ref::Union{Nothing, SMatrix{3, 3, T, 9}}
     rebuilds::Int
+    last_structure::Any
+    last_energy::T
     lock::ReentrantLock
 end
 
-NeighborCache{T}() where {T} = NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, ReentrantLock())
+NeighborCache{T}() where {T} =
+    NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, nothing, zero(T), ReentrantLock())
 
 """
-    DeepPotential(path; precision=Float64, backend=AutoZygote(), skin=1.0)
-    DeepPotential(model, ps, st; backend=AutoZygote(), skin=1.0)
+    DeepPotential(path; precision=Float64, backend=nothing, skin=1.0)
+    DeepPotential(model, ps, st; backend=nothing, skin=1.0)
 
 A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file;
 convert others with `dp convert-backend`. Implements the AtomsCalculators interface, and
 works as a general interaction in Molly through the package extension.
 
-- `backend`: the DifferentiationInterface backend for forces, e.g. `AutoEnzyme()` after
-  loading Enzyme.
+- `backend`: how forces are differentiated. `nothing` (the default) uses the package's
+  hand-written derivatives; alternatively a DifferentiationInterface backend such as
+  `AutoZygote()`, or `AutoEnzyme(; mode=Enzyme.set_runtime_activity(Enzyme.Reverse))`
+  after loading Enzyme. Zygote currently fails on this package's code when Molly (through
+  Distributions) is loaded on Julia 1.13, so keep the default with Molly.
 - `skin` (Å): candidate neighbors are found within `rcut + skin` and reused until an atom
   moves more than `skin / 2` or the cell changes. Use 0 to search on every call.
 
@@ -38,7 +45,7 @@ struct DeepPotential{M <: EnergyModel, P, S, B, T}
     cache::NeighborCache{T}
 end
 
-function DeepPotential(model::EnergyModel, ps, st; backend=AutoZygote(), skin::Real=1.0)
+function DeepPotential(model::EnergyModel, ps, st; backend=nothing, skin::Real=1.0)
     T = eltype(first(first(ps.fitting.nets)).weight)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
     return DeepPotential(model, ps, st, backend, T(skin), NeighborCache{T}())
@@ -111,19 +118,42 @@ energies.
 """
 function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
                   forces::Bool=true, atomic::Bool=false)
+    structure = (x, cell, types)
+    if !forces && !atomic
+        cached = lock(pot.cache.lock) do
+            isequal(pot.cache.last_structure, structure) ? pot.cache.last_energy : nothing
+        end
+        cached === nothing || return (; energy=cached)
+    end
     nb, order, ctx = prepare(pot, x, cell, types)
     (; model, ps, st) = pot
     if atomic || !forces
-        e = first(model((nb.D, ctx), ps, st))
+        e = nb.D isa Array{<:CPUFloat} ? first(chunked_energies(model, nb.D, ctx, ps, st; gradient=false)) :
+                                          atomic_energies(model, nb.D, ctx, ps, st)
         energy = sum(e)
+        remember_energy!(pot.cache, structure, energy)
         atomic_out = (; atom_energy=e[order.iperm])
         forces || return atomic ? merge((; energy), atomic_out) : (; energy)
     end
     energy, G = energy_and_gradient(pot.backend, nb.D, model, ps, st, ctx)
+    remember_energy!(pot.cache, structure, energy)
     fv = forces_virial(G, nb, order; atomic)
     atomic || return (; energy, fv.forces, fv.virial)
     return (; energy, fv.forces, fv.virial, atomic_out.atom_energy, fv.atom_virial)
 end
+
+remember_energy!(cache::NeighborCache, (x, cell, types), energy) = lock(cache.lock) do
+    cache.last_structure = (copy(x), cell === nothing ? nothing : copy(cell), copy(types))
+    cache.last_energy = energy
+end
+
+# The hand-written derivatives, for CPU arrays; Zygote otherwise.
+function energy_and_gradient(::Nothing, D::Array{<:CPUFloat, 3}, model, ps, st, ctx)
+    e, G = chunked_energies(model, D, ctx, ps, st)
+    return sum(e), G
+end
+energy_and_gradient(::Nothing, D, model, ps, st, ctx) =
+    energy_and_gradient(AutoZygote(), D, model, ps, st, ctx)
 
 energy_and_gradient(backend, D, model, ps, st, ctx) =
     DI.value_and_gradient(total_energy, backend, D, DI.Constant(model), DI.Constant(ps),

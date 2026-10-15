@@ -27,15 +27,75 @@ LuxCore.initialstates(rng::AbstractRNG, m::EnergyModel) =
     (; descriptor=LuxCore.initialstates(rng, m.descriptor),
        fitting=LuxCore.initialstates(rng, m.fitting), out_bias=zeros(ntypes(m)))
 
-function (m::EnergyModel)((D, ctx), ps, st)
-    desc, _ = m.descriptor((D, ctx), ps.descriptor, st.descriptor)
-    e, _ = m.fitting((desc, ctx), ps.fitting, st.fitting)
-    bias = ChainRulesCore.ignore_derivatives(() -> st.out_bias[ctx.types])
-    return e .+ bias, st
+(m::EnergyModel)((D, ctx), ps, st) = (atomic_energies(m, D, ctx, ps, st), st)
+
+function atomic_energies(m::EnergyModel, D, ctx, ps, st)
+    desc = descriptor_forward(m.descriptor, D, ctx, ps.descriptor, st.descriptor)
+    e = fitting_energies(m.fitting, desc, ctx, ps.fitting, st.fitting)
+    return e .+ per_atom(st.out_bias, ctx.types)
 end
 
 # Total energy as a function of the displacements, the function differentiated for forces.
-total_energy(D, model, ps, st, ctx) = sum(first(model((D, ctx), ps, st)))
+total_energy(D, model, ps, st, ctx) = sum(atomic_energies(model, D, ctx, ps, st))
+
+"""
+    model_pullback(model, D, ctx, ps, st) -> (atom_energies, pullback)
+
+Per-atom energies and a pullback `Δe -> ΔD`, chained from the hand-written derivatives of
+the descriptor and fitting, with no AD system involved. Defined for CPU arrays.
+"""
+function model_pullback(m::EnergyModel, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+    desc, back_desc = descriptor_pullback(m.descriptor, D, ctx, ps.descriptor, st.descriptor)
+    e, back_fit = fitting_pullback(m.fitting, desc, ctx, ps.fitting, st.fitting)
+    return e .+ per_atom(st.out_bias, ctx.types), Δe -> back_desc(back_fit(Δe))
+end
+
+# Each atom's energy depends only on its own neighbor slots, so the model can be
+# evaluated on chunks of atoms independently. Chunks small enough for the activations to
+# stay in cache avoid the large temporary arrays that otherwise dominate the run time (in
+# allocation and garbage collection), and they run in parallel.
+
+max_width(m::EnergyModel) = maximum(l.out_dims for net in m.descriptor.embeddings for l in net.layers)
+
+"""
+    atom_chunks(model, ctx; target_bytes=2^20)
+
+Contiguous ranges of atoms in model order, each within one atom type, sized so a chunk's
+widest embedding activation takes about `target_bytes`.
+"""
+function atom_chunks(m::EnergyModel, ctx; target_bytes::Integer=2^20)
+    n = clamp(target_bytes ÷ (8 * size(ctx.mask, 1) * max_width(m)), 4, 1024)
+    return [r[i:min(i + n - 1, end)] for r in ctx.ranges for i in 1:n:length(r)]
+end
+
+function chunk_context(ctx, atoms)
+    t = ctx.types[first(atoms)]
+    ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
+    return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges)
+end
+
+"""
+    chunked_energies(model, D, ctx, ps, st; gradient=true) -> (atom_energies, ∂E/∂D)
+
+Per-atom energies and, with `gradient`, the gradient of the total energy with respect to
+`D`, from the hand-written derivatives, evaluated chunk by chunk on all threads.
+"""
+function chunked_energies(m::EnergyModel, D::Array{T, 3}, ctx, ps, st;
+                          gradient::Bool=true) where {T <: CPUFloat}
+    e = Vector{T}(undef, size(D, 3))
+    G = gradient ? similar(D) : nothing
+    Threads.@threads :dynamic for atoms in atom_chunks(m, ctx)
+        Dc, cctx = D[:, :, atoms], chunk_context(ctx, atoms)
+        if gradient
+            ec, back = model_pullback(m, Dc, cctx, ps, st)
+            G[:, :, atoms] .= back(ones(T, length(atoms)))
+        else
+            ec = atomic_energies(m, Dc, cctx, ps, st)
+        end
+        e[atoms] .= ec
+    end
+    return e, G
+end
 
 const DESCRIPTOR_BUILDERS = Dict{String, Function}(
     "se_e2_a" => build_se_e2_a,

@@ -1,5 +1,5 @@
 # se_e2_a: the two-body embedding descriptor with full (radial and angular) information,
-# a port of deepmd/dpmodel/descriptor/se_e2_a.py.
+# matching deepmd-kit's se_e2_a (deepmd/dpmodel/descriptor/se_e2_a.py).
 
 """
     DescrptSeA
@@ -57,11 +57,17 @@ function embed_contract(net::DPNet, ps, R::AbstractArray{T, 3}) where {T}
     return batched_mul(g, batched_transpose(R))
 end
 
-function (d::DescrptSeA)((D, ctx), ps, st)
-    davg, dstd = ChainRulesCore.ignore_derivatives() do
-        st.davg[:, :, ctx.types], st.dstd[:, :, ctx.types]
-    end
-    return se_a_forward(d, D, ctx, ps.embeddings, davg, dstd), st
+(d::DescrptSeA)((D, ctx), ps, st) = (descriptor_forward(d, D, ctx, ps, st), st)
+
+function descriptor_forward(d::DescrptSeA, D, ctx, ps, st)
+    return se_a_forward(d, D, ctx, ps.embeddings, per_atom(st.davg, ctx.types),
+                        per_atom(st.dstd, ctx.types))
+end
+
+function descriptor_pullback(d::DescrptSeA, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+    desc, back = ChainRulesCore.rrule(se_a_forward, d, D, ctx, ps.embeddings,
+                                      per_atom(st.davg, ctx.types), per_atom(st.dstd, ctx.types))
+    return desc, Δ -> back(Δ)[3]
 end
 
 # Generic array code, differentiable by any backend; davg and dstd are per atom here.

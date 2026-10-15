@@ -1,4 +1,5 @@
-# Energy fitting: a port of the energy case of deepmd/dpmodel/fitting/general_fitting.py.
+# Energy fitting, matching the energy case of deepmd-kit's general fitting
+# (deepmd/dpmodel/fitting/general_fitting.py).
 
 """
     EnergyFitting
@@ -19,9 +20,15 @@ LuxCore.initialparameters(rng::AbstractRNG, f::EnergyFitting) =
     (; nets=map(net -> LuxCore.initialparameters(rng, net), f.nets))
 LuxCore.initialstates(::AbstractRNG, f::EnergyFitting) = (; bias_atom_e=zeros(f.ntypes))
 
-function (f::EnergyFitting)((desc, ctx), ps, st)
-    bias = ChainRulesCore.ignore_derivatives(() -> st.bias_atom_e[ctx.types])
-    return fitting_forward(f, desc, ctx, ps.nets) .+ bias, st
+(f::EnergyFitting)((desc, ctx), ps, st) = (fitting_energies(f, desc, ctx, ps, st), st)
+
+function fitting_energies(f::EnergyFitting, desc, ctx, ps, st)
+    return fitting_forward(f, desc, ctx, ps.nets) .+ per_atom(st.bias_atom_e, ctx.types)
+end
+
+function fitting_pullback(f::EnergyFitting, desc::Matrix{<:CPUFloat}, ctx, ps, st)
+    e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, ps.nets)
+    return e .+ per_atom(st.bias_atom_e, ctx.types), Δ -> back(Δ)[3]
 end
 
 # (network, atoms) pairs: atoms are sorted by type, so each type is a contiguous block.
