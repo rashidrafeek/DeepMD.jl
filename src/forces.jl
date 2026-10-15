@@ -17,19 +17,19 @@ per-atom virials (3 × 3 × natoms) when `atomic`.
 function forces_virial(G::AbstractArray{T, 3}, nb::PaddedNeighbors, order::AtomOrder;
                        atomic::Bool=false) where {T}
     nat = size(nb.index, 2)
+    # Each task accumulates into its own buffers. (Their names must differ from the
+    # function's own variables, or the closure would share one variable across tasks.)
     parts = map_chunks(nat) do atoms
-        F = zeros(T, 3, nat)
-        W = zeros(T, 3, 3)
-        Wat = atomic ? zeros(T, 3, 3, nat) : nothing
-        accumulate_pairs!(F, W, Wat, G, nb.D, nb.index, nb.mask, atoms)
-        (F, W, Wat)
+        Fc = zeros(T, 3, nat)
+        Wc = zeros(T, 3, 3)
+        Watc = atomic ? zeros(T, 3, 3, nat) : nothing
+        accumulate_pairs!(Fc, Wc, Watc, G, nb.D, nb.index, nb.mask, atoms)
+        (Fc, Wc, Watc)
     end
-    F = sum(p[1] for p in parts)
-    W = sum(p[2] for p in parts)
-    forces = F[:, order.iperm]
-    atomic || return (; forces, virial=W)
-    Wat = sum(p[3] for p in parts)
-    return (; forces, virial=W, atom_virial=Wat[:, :, order.iperm])
+    forces = sum(p[1] for p in parts)[:, order.iperm]
+    virial = sum(p[2] for p in parts)
+    atomic || return (; forces, virial)
+    return (; forces, virial, atom_virial=sum(p[3] for p in parts)[:, :, order.iperm])
 end
 
 function accumulate_pairs!(F::Matrix{T}, W::Matrix{T}, Wat::Union{Nothing, Array{T, 3}},
