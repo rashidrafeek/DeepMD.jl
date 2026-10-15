@@ -1,0 +1,53 @@
+# Agreement with deepmd-kit's PyTorch backend on the generated fixtures.
+
+@testset "fixtures: $name" for name in SUPPORTED_MODELS
+    pot = DeepPotential(model_path(name))
+    @testset "$config" for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        ref = fixture_reference(name, config)
+        r = evaluate(pot, x, cell, types; atomic=true)
+        @test r.energy ≈ ref.energy atol = 1e-10
+        @test r.forces ≈ ref.forces atol = 1e-10
+        @test r.virial ≈ ref.virial atol = 1e-10
+        @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
+        @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
+        # Energy-only and non-atomic paths agree with the full one.
+        @test evaluate(pot, x, cell, types; forces=false).energy ≈ r.energy
+        plain = evaluate(pot, x, cell, types)
+        @test plain.forces == r.forces
+        @test plain.virial ≈ r.virial
+    end
+end
+
+@testset "unsupported models fail cleanly" begin
+    for name in UNSUPPORTED_MODELS
+        @test_throws ArgumentError load_model(model_path(name))
+    end
+end
+
+@testset "model loading" begin
+    model, ps, st = load_model(model_path("se_e2_a"))
+    @test model.type_map == ["O", "H", "C"]
+    @test DeepMDMolly.cutoff(model) == 4.0
+    @test DeepMDMolly.neighbor_specs(model) == (DeepMDMolly.NeighborSpec(4.0, [16, 28, 10], false),)
+    @test size(st.descriptor.davg) == (4, 54, 3)
+    @test length(ps.descriptor.embeddings) == 3
+    @test length(load_model(model_path("se_e2_a_two_side"))[2].descriptor.embeddings) == 9
+    # Float32 evaluation stays close to Float64.
+    (; x, cell, types) = fixture_config("large_cubic")
+    pot32 = DeepPotential(model_path("se_e2_a"); precision=Float32)
+    ref = fixture_reference("se_e2_a", "large_cubic")
+    r32 = evaluate(pot32, x, cell, types)
+    @test r32.energy isa Float32
+    @test r32.energy ≈ ref.energy rtol = 1e-5
+    @test r32.forces ≈ ref.forces rtol = 1e-3
+    tree = read_dp(model_path("se_e2_a"))
+    @test tree["model"]["descriptor"]["type"] == "se_e2_a"
+    @test size(tree["model"]["fitting"]["nets"]["networks"][1]["layers"][1]["@variables"]["w"]) == (32, 128)
+    # write_dp round trip.
+    path = write_dp(joinpath(mktempdir(), "copy.dp"), tree)
+    r = evaluate(DeepPotential(path), x, cell, types)
+    @test r.energy == ref.energy || r.energy ≈ ref.energy
+    @test r.forces ≈ ref.forces atol = 1e-10
+    @test read_dp(path)["model"]["descriptor"]["sel"] == [16, 28, 10]
+end

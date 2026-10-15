@@ -1,0 +1,156 @@
+# se_e2_a: the two-body embedding descriptor with full (radial and angular) information,
+# a port of deepmd/dpmodel/descriptor/se_e2_a.py.
+
+"""
+    DescrptSeA
+
+The se_e2_a descriptor. For each atom, the normalized environment matrix `R`
+(4 × nnei) and the embedding `G` of its first row (ng × nnei) give
+`T = G Rᵀ / nnei` (ng × 4) and the descriptor `T[1:axis_neuron, :] Tᵀ`, flattened
+with `axis_neuron` varying fastest, the layout deepmd-kit uses.
+
+With `type_one_side`, neighbor type `t` uses embedding network `t`; otherwise center type
+`ti` and neighbor type `tj` use network `ti + (tj - 1) * ntypes`.
+
+Parameters: `embeddings`, a vector with one entry per network. State: the statistics
+`davg` and `dstd` (4 × nnei × ntypes).
+"""
+struct DescrptSeA{E <: AbstractVector} <: LuxCore.AbstractLuxLayer
+    rcut::Float64
+    rcut_smth::Float64
+    sel::Vector{Int}
+    axis_neuron::Int
+    type_one_side::Bool
+    protection::Float64
+    ntypes::Int
+    embeddings::E
+end
+
+neighbor_specs(d::DescrptSeA) = (NeighborSpec(d.rcut, d.sel, false),)
+output_dim(d::DescrptSeA) = out_dims(first(d.embeddings)) * d.axis_neuron
+
+# Slot range of neighbor type t.
+section(d::DescrptSeA, t::Integer) = (sum(d.sel[1:(t - 1)]) + 1):sum(d.sel[1:t])
+
+LuxCore.initialparameters(rng::AbstractRNG, d::DescrptSeA) =
+    (; embeddings=map(net -> LuxCore.initialparameters(rng, net), d.embeddings))
+function LuxCore.initialstates(::AbstractRNG, d::DescrptSeA)
+    nnei = sum(d.sel)
+    return (; davg=zeros(4, nnei, d.ntypes), dstd=ones(4, nnei, d.ntypes))
+end
+
+# The embedding-network applications: (network, neighbor slots, atoms). With
+# type_one_side, network t covers the type-t slots of all atoms; otherwise network
+# (ti, tj) covers the type-tj slots of the center type-ti atoms, which are contiguous
+# because atoms are sorted by type.
+function se_a_blocks(d::DescrptSeA, ctx)
+    d.type_one_side && return [(tj, section(d, tj), 1:size(ctx.mask, 2)) for tj in 1:d.ntypes]
+    return [(ti + (tj - 1) * d.ntypes, section(d, tj), ctx.ranges[ti])
+            for ti in 1:d.ntypes if !isempty(ctx.ranges[ti]) for tj in 1:d.ntypes]
+end
+
+# Σ over neighbors of G ⊗ R for one block: R is 4 × nslot × natoms, the result ng × 4 × natoms.
+function embed_contract(net::DPNet, ps, R::AbstractArray{T, 3}) where {T}
+    nslot, nat = size(R, 2), size(R, 3)
+    s = reshape(R[1:1, :, :], 1, nslot * nat)
+    g = reshape(first(net(s, ps, NamedTuple())), :, nslot, nat)
+    return batched_mul(g, batched_transpose(R))
+end
+
+function (d::DescrptSeA)((D, ctx), ps, st)
+    davg, dstd = ChainRulesCore.ignore_derivatives() do
+        st.davg[:, :, ctx.types], st.dstd[:, :, ctx.types]
+    end
+    return se_a_forward(d, D, ctx, ps.embeddings, davg, dstd), st
+end
+
+# Generic array code, differentiable by any backend; davg and dstd are per atom here.
+function se_a_forward(d::DescrptSeA, D, ctx, eps, davg, dstd)
+    nnei = sum(d.sel)
+    R = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
+    if d.type_one_side
+        gr = embed_contract(d.embeddings[1], eps[1], R[:, section(d, 1), :])
+        for tj in 2:d.ntypes
+            gr = gr .+ embed_contract(d.embeddings[tj], eps[tj], R[:, section(d, tj), :])
+        end
+    else
+        blocks = map(filter(ti -> !isempty(ctx.ranges[ti]), 1:d.ntypes)) do ti
+            Rb = R[:, :, ctx.ranges[ti]]
+            net(tj) = ti + (tj - 1) * d.ntypes
+            gb = embed_contract(d.embeddings[net(1)], eps[net(1)], Rb[:, section(d, 1), :])
+            for tj in 2:d.ntypes
+                gb = gb .+ embed_contract(d.embeddings[net(tj)], eps[net(tj)], Rb[:, section(d, tj), :])
+            end
+            gb
+        end
+        gr = reduce((a, b) -> cat(a, b; dims=3), blocks)
+    end
+    gr = gr ./ nnei
+    out = batched_mul(gr[1:d.axis_neuron, :, :], batched_transpose(gr))   # axis × ng × natoms
+    return reshape(out, :, size(out, 3))
+end
+
+# Hand-written derivative for CPU arrays: the environment matrix derivative in closed
+# form, the contractions as batched products, and the networks through their layers'
+# rrules. Zygote's generic version spends most of its time on this glue.
+function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T, 3}, ctx, eps,
+                              davg, dstd) where {T <: CPUFloat}
+    nnei, nat = size(D, 2), size(D, 3)
+    axis = d.axis_neuron
+    ng = out_dims(first(d.embeddings))
+    Rn = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
+    Tm = zeros(T, ng, 4, nat)
+    saved = map(se_a_blocks(d, ctx)) do (net, slots, atoms)
+        Rb = Rn[:, slots, atoms]
+        g, back = net_with_pullback(d.embeddings[net], reshape(Rb[1:1, :, :], 1, :), eps[net])
+        g3 = reshape(g, ng, length(slots), length(atoms))
+        view(Tm, :, :, atoms) .+= batched_mul(g3, batched_transpose(Rb))
+        (; net, slots, atoms, Rb, g3, back)
+    end
+    Tm ./= nnei
+    T1 = Tm[1:axis, :, :]
+    desc = reshape(batched_mul(T1, batched_transpose(Tm)), axis * ng, nat)
+
+    function se_a_pullback(Δ)
+        Δout = reshape(ChainRulesCore.unthunk(Δ), axis, ng, nat)
+        # desc = T1 Tᵀ: ΔT = Δoutᵀ T1, plus Δout T on the first axis rows.
+        ΔT = batched_mul(batched_transpose(Δout), T1)
+        view(ΔT, 1:axis, :, :) .+= batched_mul(Δout, Tm)
+        ΔT ./= nnei
+        ΔRn = zeros(T, 4, nnei, nat)
+        Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
+        for (; net, slots, atoms, Rb, g3, back) in saved
+            ΔTb = ΔT[:, :, atoms]
+            # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.
+            Δs, Δeps[net] = back(reshape(batched_mul(ΔTb, Rb), ng, :))
+            ΔRb = batched_mul(batched_transpose(ΔTb), g3)
+            view(ΔRb, 1, :, :) .+= reshape(Δs, size(ΔRb, 2), size(ΔRb, 3))
+            view(ΔRn, :, slots, atoms) .+= ΔRb
+        end
+        ΔD = env_matrix_pullback(ΔRn ./ dstd, D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection)
+        Δeps_all = ChainRulesCore.@thunk [ChainRulesCore.unthunk(Δeps[k]) for k in eachindex(Δeps)]
+        no = ChainRulesCore.NoTangent()
+        return no, no, ΔD, no, Δeps_all, no, no
+    end
+    return desc, se_a_pullback
+end
+
+function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
+    isempty(data["exclude_types"]) ||
+        throw(ArgumentError("se_e2_a with exclude_types is not supported yet"))
+    data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))
+    get(data["env_mat"], "use_exp_switch", false) &&
+        throw(ArgumentError("the exponential switch function is not supported yet"))
+    nets, ps = build_collection(data["embeddings"], T)
+    expected = data["type_one_side"] ? ntypes : ntypes^2
+    length(nets) == expected ||
+        throw(ArgumentError("expected $expected embedding networks, found $(length(nets))"))
+    d = DescrptSeA(Float64(data["rcut"]), Float64(data["rcut_smth"]), Vector{Int}(data["sel"]),
+                   Int(data["axis_neuron"]), Bool(data["type_one_side"]),
+                   Float64(data["env_protection"]), Int(ntypes), nets)
+    vars = data["@variables"]
+    st = (; davg=Array{T, 3}(vars["davg"]), dstd=Array{T, 3}(vars["dstd"]))
+    size(st.davg) == (4, sum(d.sel), ntypes) ||
+        throw(ArgumentError("unexpected davg shape $(size(st.davg))"))
+    return d, (; embeddings=ps), st
+end

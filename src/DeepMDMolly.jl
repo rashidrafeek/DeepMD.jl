@@ -1,0 +1,42 @@
+"""
+    DeepMDMolly
+
+A native Julia implementation of deepmd-kit (DeePMD) energy models, loaded from
+deepmd-kit's `.dp` files and usable from AtomsCalculators and Molly.
+"""
+module DeepMDMolly
+
+using LinearAlgebra: cross, det, dot, norm
+using Random: AbstractRNG, Xoshiro
+using StaticArrays: SMatrix, SVector
+using Unitful: @u_str, ustrip
+using AtomsBase: AbstractSystem
+import AtomsBase
+import AtomsCalculators
+import ChainRulesCore
+import DifferentiationInterface as DI
+import ForwardDiff
+using ADTypes: AutoZygote
+import HDF5
+import JSON
+import LuxCore
+import NNlib
+import PrecompileTools
+using NNlib: batched_mul, batched_transpose
+import Zygote
+
+export DeepPotential, load_model, evaluate, read_dp, write_dp
+
+include("io/dpfile.jl")
+include("nn/activations.jl")
+include("nn/layers.jl")
+include("envmat.jl")
+include("neighbors.jl")
+include("descriptors/se_e2_a.jl")
+include("fitting/energy.jl")
+include("model.jl")
+include("forces.jl")
+include("calculator.jl")
+include("precompile.jl")
+
+end

@@ -1,0 +1,103 @@
+# Neighbor search against brute force, and the reuse of candidates between calls.
+
+using DeepMDMolly: find_candidates, Candidates, AtomOrder, NeighborSpec, pad_neighbors
+
+# All (i, j, image) with |x_j + C image - x_i| <= rc, searching images up to nmax.
+function brute_force_pairs(x, cell, rc; nmax=5)
+    n = size(x, 2)
+    images = cell === nothing ? [[0, 0, 0]] : vec([[a, b, c] for a in -nmax:nmax, b in -nmax:nmax, c in -nmax:nmax])
+    pairs = Set{Tuple{Int, Int, Vector{Int}}}()
+    for i in 1:n, j in 1:n, img in images
+        (i == j && iszero(img)) && continue
+        shift = cell === nothing ? zeros(3) : cell * img
+        norm(x[:, j] + shift - x[:, i]) <= rc && push!(pairs, (i, j, img))
+    end
+    return pairs
+end
+
+candidate_pairs(c::Candidates) =
+    Set((i, c.neighbor[k], Vector(c.image[k])) for i in 1:(length(c.offsets) - 1)
+        for k in c.offsets[i]:(c.offsets[i + 1] - 1))
+
+random_cell(rng) = [8.0 0 0; 0 7.0 0; 0 0 9.0] .+ 1.5 .* (rand(rng, 3, 3) .- 0.5)
+
+@testset "candidate search matches brute force" begin
+    rng = Xoshiro(1)
+    for config in fixture_configs()
+        (; x, cell) = fixture_config(config)
+        # Cutoffs avoid the fixture cell lengths, where images sit exactly at rc.
+        for rc in (2.5, 4.0, 5.3)
+            @test candidate_pairs(find_candidates(x, cell, rc)) == brute_force_pairs(x, cell, rc)
+        end
+    end
+    # Skewed cells, atoms far outside the cell, a cell thinner than the cutoff.
+    for trial in 1:5
+        cell = random_cell(rng)
+        x = cell * (3 .* rand(rng, 3, 20) .- 1)
+        @test candidate_pairs(find_candidates(x, cell, 4.5)) == brute_force_pairs(x, cell, 4.5)
+    end
+    thin = [10.0 0 0; 0 10.0 0; 0 0 2.0]
+    x = thin * rand(rng, 3, 6)
+    @test candidate_pairs(find_candidates(x, thin, 4.5)) == brute_force_pairs(x, thin, 4.5)
+end
+
+@testset "padded slots" begin
+    (; x, cell, types) = fixture_config("dense_overflow")
+    order = AtomOrder(types, 3)
+    @test issorted(order.types)
+    @test order.types == types[order.perm]
+    spec = NeighborSpec(4.0, [3, 4, 2], false)
+    nb = pad_neighbors((spec,), x, cell, find_candidates(x, cell, 4.0), order)
+    pairs = brute_force_pairs(x, cell, 4.0)
+    for s in 1:size(x, 2)
+        i = order.perm[s]
+        # deepmd-kit: the sum(sel) nearest, then at most sel[t] per type, nearest first.
+        near = sort([(norm(x[:, j] + cell * img - x[:, i]), j) for (ii, j, img) in pairs if ii == i])
+        kept = near[1:min(end, 9)]
+        for t in 1:3
+            want = [r for (r, j) in kept if types[j] == t][1:min(end, spec.sel[t])]
+            slots = (sum(spec.sel[1:(t - 1)]) + 1):sum(spec.sel[1:t])
+            got = [norm(nb.D[:, k, s]) for k in slots if nb.mask[k, s] == 1]
+            @test got ≈ want
+            @test all(types[order.perm[nb.index[k, s]]] == t for k in slots if nb.mask[k, s] == 1)
+        end
+        pad = nb.mask[:, s] .== 0
+        @test all(nb.index[pad, s] .== s)
+        @test all(iszero, nb.D[:, pad, s])
+    end
+    # Mixed types: one section in distance order.
+    mixed = NeighborSpec(4.0, [7], true)
+    nbm = pad_neighbors((mixed,), x, cell, find_candidates(x, cell, 4.0), order)
+    r = [norm(nbm.D[:, k, 1]) for k in 1:7 if nbm.mask[k, 1] == 1]
+    @test issorted(r)
+end
+
+@testset "candidate reuse with a skin" begin
+    (; x, cell, types) = fixture_config("small_cubic")
+    pot = DeepPotential(model_path("se_e2_a"); skin=1.0)
+    fresh = DeepPotential(model_path("se_e2_a"); skin=0.0)
+    rng = Xoshiro(2)
+    evaluate(pot, x, cell, types)
+    @test pot.cache.rebuilds == 1
+    # Small moves reuse the candidates and give the same result as a fresh search.
+    x2 = x .+ 0.2 .* (rand(rng, 3, size(x, 2)) .- 0.5)
+    r, r_fresh = evaluate(pot, x2, cell, types), evaluate(fresh, x2, cell, types)
+    @test pot.cache.rebuilds == 1
+    @test r.energy ≈ r_fresh.energy rtol = 1e-12
+    @test r.forces ≈ r_fresh.forces rtol = 1e-10
+    # Wrapping atoms back into the cell is not a move.
+    x3 = x2 .+ cell * rand(rng, -1:1, 3, size(x, 2))
+    r3 = evaluate(pot, x3, cell, types)
+    @test pot.cache.rebuilds == 1
+    @test r3.energy ≈ r.energy rtol = 1e-12
+    @test r3.forces ≈ r.forces rtol = 1e-10
+    # A move beyond skin / 2 or a new cell triggers a rebuild.
+    x4 = copy(x2)
+    x4[:, 1] .+= [0.6, 0, 0]
+    evaluate(pot, x4, cell, types)
+    @test pot.cache.rebuilds == 2
+    evaluate(pot, 1.01 .* x4, 1.01 .* cell, types)
+    @test pot.cache.rebuilds == 3
+    evaluate(pot, x4, nothing, types)
+    @test pot.cache.rebuilds == 4
+end
