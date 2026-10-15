@@ -91,6 +91,13 @@ Julia with `-t`).
 For a 2862-atom system with a small se_e2_a model (sel 54, embedding 8-16-32), forces take
 about 280 ms on 1 thread and 120 ms on 6 (`dev/benchmarks/scaling.jl`).
 
+On deepmd-kit's se_e2_a water example with 12288 atoms, a force evaluation takes 5.0 s on
+6 threads, against 7.1 s with deepmd-kit's Python interface (TensorFlow); for the
+compressed model, both take about 3 s. For small systems and compressed models DeepMDMolly
+is still up to 2.4 times slower than deepmd-kit. See
+[dev/benchmarks/water](dev/benchmarks/water/README.md) for the full comparison; `run.py`
+there repeats it from scratch and records the results.
+
 A DifferentiationInterface backend can be used instead, e.g. `backend=AutoZygote()`. Two
 known issues:
 - On Julia 1.13, Zygote fails on this package's code once Molly is loaded (the trigger is
