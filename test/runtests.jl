@@ -11,6 +11,7 @@ include("helpers.jl")
     include("physics.jl")
     include("pullbacks.jl")
     include("atomsbase.jl")
+    include("tensorflow.jl")
     include("threads.jl")
     # Enzyme takes minutes to compile the gradient, so it runs only on request.
     get(ENV, "DEEPMDMOLLY_TEST_ENZYME", "false") == "true" && include("enzyme.jl")

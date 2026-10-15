@@ -155,6 +155,7 @@ apply_layers(layers::Tuple, x, ps::Tuple) =
     apply_layers(Base.tail(layers), first(first(layers)(x, first(ps), NamedTuple())), Base.tail(ps))
 
 out_dims(net::DPNet) = last(net.layers).out_dims
+max_width(net::DPNet) = maximum(l.out_dims for l in net.layers)
 
 """
     net_with_pullback(net, x, ps) -> (y, pullback)
@@ -196,6 +197,7 @@ function build_layer(data::AbstractDict, ::Type{T}) where {T}
 end
 
 function build_net(data::AbstractDict, ::Type{T}) where {T}
+    get(data, "@class", nothing) == "TabulatedEmbedding" && return build_tabulated(data, T)
     built = Tuple(build_layer(layer, T) for layer in data["layers"])
     return DPNet(map(first, built)), map(last, built)
 end

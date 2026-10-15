@@ -1,25 +1,31 @@
 # DeepMDMolly
 
 A native Julia implementation of [deepmd-kit](https://github.com/deepmodeling/deepmd-kit)
-(DeePMD) energy models. It loads models saved in deepmd-kit's `.dp` format and evaluates
-them through the [AtomsCalculators](https://github.com/JuliaMolSim/AtomsCalculators.jl)
-interface or as a [Molly](https://github.com/JuliaMolSim/Molly.jl) interaction. No Python
+(DeePMD) energy models. It loads models saved in deepmd-kit's `.dp` format or as
+TensorFlow frozen models (`.pb`, compressed or not) and evaluates them through the
+[AtomsCalculators](https://github.com/JuliaMolSim/AtomsCalculators.jl) interface or as a
+[Molly](https://github.com/JuliaMolSim/Molly.jl) interaction. No Python
 is needed at run time. For the Python-backed wrapper, see DeepMD.jl.
 
-**Status:** inference with the `se_e2_a` descriptor (with `type_one_side` either way) and
-energy fitting. Results match deepmd-kit to about 1e-15 in Float64. Other descriptors fail
-to load with an error naming them.
+**Status:** inference with the `se_e2_a` descriptor (with `type_one_side` either way,
+compressed or not) and energy fitting. Results match deepmd-kit to about 1e-14 in
+Float64. Other descriptors fail to load with an error naming them.
 
 ## Models
 
-The `.dp` file is deepmd-kit's backend-neutral format. Convert a PyTorch model with
+- **`.dp`**: deepmd-kit's backend-neutral format. Convert a PyTorch model with
 
-```bash
-dp convert-backend model.pth model.dp
-```
+  ```bash
+  dp convert-backend model.pth model.dp
+  ```
 
-TensorFlow graphs convert the same way if they embed their training script (recent
-deepmd-kit versions do).
+- **`.pb`**: TensorFlow frozen models, read directly (no TensorFlow needed), including
+  models compressed with `dp compress`. Their embedding networks are tables, which
+  DeepMDMolly evaluates as deepmd-kit does. The graph must embed its training script,
+  as graphs frozen by recent deepmd-kit versions do. `read_pb` returns the model tree;
+  `write_dp(path, read_pb("model.pb"))` saves an uncompressed model as a `.dp` file that
+  deepmd-kit can use too. (deepmd-kit's own `dp convert-backend` drops a compressed
+  model's tables, leaving a `.dp` without embedding networks.)
 
 ## Usage
 
@@ -94,9 +100,10 @@ known issues:
 
 ## Tests
 
-`test/fixtures` holds models with random weights and a small trained model, with
-reference outputs from deepmd-kit's PyTorch backend, so the tests need no Python. Run
-the Enzyme tests too with `DEEPMDMOLLY_TEST_ENZYME=true`.
+`test/fixtures` holds models with random weights, a small trained model and small
+TensorFlow models (plain and compressed), with reference outputs from deepmd-kit, so the
+tests need no Python. One test reruns the fixture comparison on 4 threads in a
+subprocess. Run the Enzyme tests too with `DEEPMDMOLLY_TEST_ENZYME=true`.
 
 ## License
 

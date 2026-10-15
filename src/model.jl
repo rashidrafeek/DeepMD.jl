@@ -55,7 +55,7 @@ end
 # stay in cache avoid the large temporary arrays that otherwise dominate the run time (in
 # allocation and garbage collection), and they run in parallel.
 
-max_width(m::EnergyModel) = maximum(l.out_dims for net in m.descriptor.embeddings for l in net.layers)
+max_width(m::EnergyModel) = maximum(max_width, m.descriptor.embeddings)
 
 """
     atom_chunks(model, ctx; target_bytes=2^20)
@@ -112,12 +112,13 @@ end
 """
     load_model(path; precision=Float64) -> (model, ps, st)
 
-Load a deepmd-kit energy model from a `.dp` file (convert other formats with
-`dp convert-backend model.pth model.dp`). Returns the [`EnergyModel`](@ref) layer with
-its parameters and state, converted to `precision`.
+Load a deepmd-kit energy model from a `.dp` file or a TensorFlow frozen model (`.pb`,
+see [`read_pb`](@ref)). Convert PyTorch models with `dp convert-backend model.pth model.dp`.
+Returns the [`EnergyModel`](@ref) layer with its parameters and state, converted to
+`precision`.
 """
 function load_model(path::AbstractString; precision::Type{T}=Float64) where {T <: AbstractFloat}
-    tree = read_dp(path)
+    tree = endswith(lowercase(path), ".pb") ? read_pb(path) : read_dp(path)
     haskey(tree, "model") || throw(ArgumentError("$path has no model"))
     return build_model(tree["model"], T)
 end

@@ -10,6 +10,8 @@ Running the tests needs no Python. No upstream model data is included.
   `models/<model>/<structure>`.
 - `models/lj_binary.dp` and `lj_reference.h5`: a small model trained on a binary
   Lennard-Jones liquid, for Molly simulations. See `lj/README.md`.
+- `models/se_e2_a_tf*.pb` and `tf_reference.h5`: TensorFlow frozen models, plain and
+  compressed. See [TensorFlow models](#tensorflow-models).
 - `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary`) and
   `references.h5`. It needs deepmd-kit >= 3.2 with
   PyTorch, for example the `dpmolly` micromamba environment:
@@ -64,3 +66,29 @@ and the generator checks forces against central differences (worst error
 Units are Å, eV, eV/Å; the virial is in eV and is not divided by volume.
 Arrays are stored row-major, so Julia's HDF5.jl reads them with reversed axes:
 `coord` is 3 × natoms and 3 × 3 tensors come back transposed.
+
+## TensorFlow models
+
+`tf/generate.py` trains two se_e2_a models with deepmd-kit's TensorFlow backend for 300
+steps on the Lennard-Jones data (`lj/data`, from `lj/generate_data.py`), freezes them and
+compresses them (`dp compress -s 0.05`):
+
+| Model | Descriptor |
+|---|---|
+| `se_e2_a_tf` | se_e2_a, type map `["Ar", "Kr"]`, rcut 6 Å, sel `[24, 24]`, embedding 4-8, axis_neuron 4, fitting 16-16 with time steps |
+| `se_e2_a_tf_one_side` | same with `type_one_side = true` |
+| `*_compressed` | the same models with tabulated embedding networks |
+
+`tf_reference.h5` has structures under `configs/<structure>` and deepmd-kit's TensorFlow
+outputs under `models/<model>/<structure>`, laid out as in `references.h5`:
+
+| Structure | What it tests |
+|---|---|
+| `lj_frame` | 64 atoms of the Lennard-Jones liquid |
+| `small_triclinic` | 12 random atoms in a skewed 7 Å cell; a pair 0.69 Å apart takes the compressed models beyond their tables |
+| `cluster` | nonperiodic, 10 atoms |
+| `close_pair` | `lj_frame` with one pair at 2.2 Å, within the tables' extrapolation range |
+
+```bash
+~/micromamba/envs/dpmolly/bin/python tf/generate.py   # about 2 minutes
+```

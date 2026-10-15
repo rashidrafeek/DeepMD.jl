@@ -50,7 +50,7 @@ function se_a_blocks(d::DescrptSeA, ctx)
 end
 
 # Σ over neighbors of G ⊗ R for one block: R is 4 × nslot × natoms, the result ng × 4 × natoms.
-function embed_contract(net::DPNet, ps, R::AbstractArray{T, 3}) where {T}
+function embed_contract(net, ps, R::AbstractArray{T, 3}) where {T}
     nslot, nat = size(R, 2), size(R, 3)
     s = reshape(R[1:1, :, :], 1, nslot * nat)
     g = reshape(first(net(s, ps, NamedTuple())), :, nslot, nat)

@@ -25,11 +25,13 @@ import PrecompileTools
 using NNlib: batched_mul, batched_transpose
 import Zygote
 
-export DeepPotential, load_model, evaluate, read_dp, write_dp
+export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp
 
 include("io/dpfile.jl")
+include("io/tfgraph.jl")
 include("nn/activations.jl")
 include("nn/layers.jl")
+include("nn/tabulated.jl")
 include("envmat.jl")
 include("neighbors.jl")
 include("descriptors/se_e2_a.jl")

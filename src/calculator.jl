@@ -21,8 +21,9 @@ NeighborCache{T}() where {T} =
     DeepPotential(path; precision=Float64, backend=nothing, skin=1.0)
     DeepPotential(model, ps, st; backend=nothing, skin=1.0)
 
-A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file;
-convert others with `dp convert-backend`. Implements the AtomsCalculators interface, and
+A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file or a
+TensorFlow frozen model (`.pb`, compressed or not); convert PyTorch models with
+`dp convert-backend`. Implements the AtomsCalculators interface, and
 works as a general interaction in Molly through the package extension.
 
 - `backend`: how forces are differentiated. `nothing` (the default) uses the package's
