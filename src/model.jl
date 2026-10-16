@@ -55,7 +55,7 @@ end
 # stay in cache avoid the large temporary arrays that otherwise dominate the run time (in
 # allocation and garbage collection), and they run in parallel.
 
-max_width(m::EnergyModel) = maximum(max_width, m.descriptor.embeddings)
+max_width(m::EnergyModel) = max_width(m.descriptor)
 
 """
     atom_chunks(model, ctx; target_bytes=2^20)
@@ -71,7 +71,8 @@ end
 function chunk_context(ctx, atoms)
     t = ctx.types[first(atoms)]
     ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
-    return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges)
+    return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges,
+              neighbor_types=ctx.neighbor_types[:, atoms])
 end
 
 """
@@ -99,6 +100,9 @@ end
 
 const DESCRIPTOR_BUILDERS = Dict{String, Function}(
     "se_e2_a" => build_se_e2_a,
+    "dpa1" => build_dpa1,
+    "se_atten" => build_dpa1,
+    "se_atten_v2" => build_dpa1,
 )
 
 function build_descriptor(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}

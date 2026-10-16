@@ -7,7 +7,7 @@ using DeepMDMolly, HDF5
 fixtures = $(repr(FIXTURES))
 worst = 0.0
 h5open(joinpath(fixtures, "references.h5")) do f
-    for model in ("se_e2_a", "se_e2_a_two_side"), config in keys(f["configs"])
+    for model in $(repr(SUPPORTED_MODELS)), config in keys(f["configs"])
         g = f["configs/\$config"]
         x, types = read(g["coord"]), read(g["atype"]) .+ 1
         cell = haskey(g, "cell") ? read(g["cell"]) : nothing

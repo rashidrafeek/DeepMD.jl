@@ -28,6 +28,7 @@ end
 
 neighbor_specs(d::DescrptSeA) = (NeighborSpec(d.rcut, d.sel, false),)
 output_dim(d::DescrptSeA) = out_dims(first(d.embeddings)) * d.axis_neuron
+max_width(d::DescrptSeA) = maximum(max_width, d.embeddings)
 
 # Slot range of neighbor type t.
 section(d::DescrptSeA, t::Integer) = (sum(d.sel[1:(t - 1)]) + 1):sum(d.sel[1:t])

@@ -32,6 +32,22 @@ end
     end
 end
 
+# The forces' derivatives, hand-written for every descriptor, against Zygote on the generic
+# code. large_cubic has neighbors just inside the cutoff, where DPA-1's derivative through
+# the neighbor directions is sensitive to rounding.
+@testset "force derivatives: $name" for name in SUPPORTED_MODELS
+    model, ps, st = load_model(model_path(name))
+    pot = DeepPotential(model, ps, st)
+    for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
+        e, back = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
+        G = back(ones(length(e)))
+        Gz = only(Zygote.gradient(D -> total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
+        @test G ≈ Gz rtol = 1e-12 atol = 1e-15
+    end
+end
+
 @testset "model pullbacks: $name" for name in SUPPORTED_MODELS
     model, ps, st = load_model(model_path(name))
     pot = DeepPotential(model, ps, st)

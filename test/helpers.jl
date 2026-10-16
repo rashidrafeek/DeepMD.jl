@@ -6,8 +6,8 @@ const REFERENCES = joinpath(FIXTURES, "references.h5")
 model_path(name) = joinpath(FIXTURES, "models", "$name.dp")
 
 # Models whose descriptors are implemented; the other fixtures must fail to load cleanly.
-const SUPPORTED_MODELS = ["se_e2_a", "se_e2_a_two_side"]
-const UNSUPPORTED_MODELS = ["se_e2_r", "se_e3", "dpa1", "se_atten_v2", "hybrid"]
+const SUPPORTED_MODELS = ["se_e2_a", "se_e2_a_two_side", "dpa1", "se_atten_v2"]
+const UNSUPPORTED_MODELS = ["se_e2_r", "se_e3", "hybrid"]
 
 """
     fixture_config(name) -> (; x, cell, types, description)

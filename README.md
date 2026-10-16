@@ -7,9 +7,18 @@ TensorFlow frozen models (`.pb`, compressed or not) and evaluates them through t
 [Molly](https://github.com/JuliaMolSim/Molly.jl) interaction. No Python
 is needed at run time. For the Python-backed wrapper, see DeepMD.jl.
 
-**Status:** inference with the `se_e2_a` descriptor (with `type_one_side` either way,
-compressed or not) and energy fitting. Results match deepmd-kit to about 1e-14 in
-Float64. Other descriptors fail to load with an error naming them.
+**Status:** inference with energy fitting and these descriptors:
+
+- `se_e2_a`, with `type_one_side` either way, compressed or not;
+- DPA-1 (`dpa1`, also called `se_atten`) and `se_atten_v2`, with type embeddings and
+  attention layers, from `.dp` files, not compressed.
+
+Results match deepmd-kit to about 1e-14 in Float64. Other descriptors and options fail to
+load with an error naming them.
+
+In DPA-1's default `concat` mode, deepmd-kit gives the empty neighbor slots the type
+embedding of the structure's first atom, so the energy depends slightly on which atom
+comes first. DeepMDMolly does the same, to match deepmd-kit's results.
 
 ## Models
 
@@ -89,7 +98,9 @@ evaluation. Atoms are processed in chunks that run in parallel on Julia's thread
 Julia with `-t`).
 
 For a 2862-atom system with a small se_e2_a model (sel 54, embedding 8-16-32), forces take
-about 280 ms on 1 thread and 120 ms on 6 (`dev/benchmarks/scaling.jl`).
+about 280 ms on 1 thread and 120 ms on 6 (`dev/benchmarks/scaling.jl`). DPA-1's attention
+costs more: the small `dpa1` test model (sel 54, two attention layers) takes about 3.1 s
+and 1.4 s on the same system (`scaling.jl dpa1`).
 
 On deepmd-kit's se_e2_a water example with 12288 atoms, a force evaluation takes 5.0 s on
 6 threads, against 7.1 s with deepmd-kit's Python interface (TensorFlow); for the

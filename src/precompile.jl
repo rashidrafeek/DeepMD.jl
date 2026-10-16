@@ -1,5 +1,5 @@
-# Precompilation workload: build small se_e2_a models from serialized trees, as `.dp`
-# files would give, and evaluate energies and forces, so the first evaluation in a
+# Precompilation workload: build small se_e2_a and DPA-1 models from serialized trees, as
+# `.dp` files would give, and evaluate energies and forces, so the first evaluation in a
 # session does not wait for compilation.
 
 function toy_layer_tree(rng, n_in, n_out, activation, resnet, timestep)
@@ -47,6 +47,42 @@ function toy_model_tree(rng; type_one_side::Bool, compressed::Bool=false)
         "type" => "ener", "dim_descrpt" => axis * neurons[end], "mixed_types" => false,
         "exclude_types" => Any[], "nets" => toy_collection([toy_net_tree(rng, axis * neurons[end], [8, 8, 8], 1)
                                                          for _ in 1:ntypes]),
+        "@variables" => Dict{String, Any}("bias_atom_e" => zeros(1, ntypes)))
+    return Dict{String, Any}("@class" => "Model", "type" => "standard", "type_map" => ["A", "B"],
+                             "descriptor" => descriptor, "fitting" => fitting,
+                             "@variables" => Dict{String, Any}("out_bias" => zeros(1, ntypes, 1)))
+end
+
+# A DPA-1 model: concat mode with masked attention (dpa1), or strip mode with smooth
+# attention (se_atten_v2).
+function toy_dpa1_tree(rng; strip::Bool)
+    ntypes, nnei, tebd, neurons, axis, hidden = 2, 12, 4, [2, 4, 8], 2, 4
+    ng = neurons[end]
+    davg = zeros(4, nnei, ntypes)
+    davg[1, :, :] .= 0.1
+    attention = Dict{String, Any}(
+        "attention_layer" => Dict{String, Any}(
+            "num_heads" => 1, "hidden_dim" => hidden, "temperature" => nothing,
+            "scaling_factor" => 1.0, "normalize" => true, "dotr" => true, "smooth" => strip,
+            "in_proj" => toy_layer_tree(rng, ng, 3 * hidden, "none", false, false),
+            "out_proj" => toy_layer_tree(rng, hidden, ng, "none", false, false)),
+        "attn_layer_norm" => Dict{String, Any}(
+            "eps" => 1e-5, "@variables" => Dict{String, Any}("w" => ones(ng), "b" => zeros(ng))))
+    descriptor = Dict{String, Any}(
+        "type" => strip ? "se_atten_v2" : "dpa1", "rcut" => 3.0, "rcut_smth" => 0.5,
+        "sel" => [nnei], "axis_neuron" => axis, "type_one_side" => false,
+        "tebd_input_mode" => strip ? "strip" : "concat", "smooth_type_embedding" => strip,
+        "concat_output_tebd" => true, "env_protection" => 0.0, "exclude_types" => Any[],
+        "spin" => nothing, "env_mat" => Dict{String, Any}(),
+        "type_embedding" => Dict{String, Any}("embedding" => Dict{String, Any}(
+            "layers" => [toy_layer_tree(rng, ntypes, tebd, "linear", true, false)])),
+        "embeddings" => toy_collection([toy_net_tree(rng, strip ? 1 : 1 + 2 * tebd, neurons, nothing)]),
+        "attention_layers" => Dict{String, Any}("attention_layers" => [attention]),
+        "@variables" => Dict{String, Any}("davg" => davg, "dstd" => ones(4, nnei, ntypes)))
+    strip && (descriptor["embeddings_strip"] = toy_collection([toy_net_tree(rng, 2 * tebd, neurons, nothing)]))
+    fitting = Dict{String, Any}(
+        "type" => "ener", "dim_descrpt" => axis * ng + tebd, "mixed_types" => true,
+        "exclude_types" => Any[], "nets" => toy_collection([toy_net_tree(rng, axis * ng + tebd, [8, 8, 8], 1)]),
         "@variables" => Dict{String, Any}("bias_atom_e" => zeros(1, ntypes)))
     return Dict{String, Any}("@class" => "Model", "type" => "standard", "type_map" => ["A", "B"],
                              "descriptor" => descriptor, "fitting" => fitting,
@@ -142,6 +178,13 @@ PrecompileTools.@setup_workload begin
             evaluate(pot, x, cell, types)
             evaluate(pot, x, nothing, types; atomic=true)
             evaluate(pot, x, cell, types; forces=false)
+        end
+        for strip in (false, true)
+            path = joinpath(mktempdir(), "toy.dp")
+            write_dp(path, Dict{String, Any}("model" => toy_dpa1_tree(rng; strip)))
+            pot = DeepPotential(path)
+            evaluate(pot, x, cell, types)
+            evaluate(pot, x, nothing, types; atomic=true)
         end
         for compressed in (false, true)
             path = joinpath(mktempdir(), "toy.pb")

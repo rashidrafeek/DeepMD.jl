@@ -99,7 +99,10 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
         xu, cand = current_neighbors!(pot.cache, x, cell, cutoff(pot), pot.skin)
         pad_neighbors(specs, xu, cell, cand, order)
     end
-    ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges)
+    # Empty slots of mixed-type neighbor lists take the type of the first atom, as in
+    # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).
+    neighbor_types = ifelse.(nb.mask .> 0, order.types[nb.index], types[1])
+    ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types)
     return nb, order, ctx
 end
 

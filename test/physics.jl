@@ -69,3 +69,33 @@ end
     @test_throws ArgumentError evaluate(pot, x, cell, fill(4, size(x, 2)))
     @test_throws DimensionMismatch evaluate(pot, x, cell, types[1:end-1])
 end
+
+@testset "DPA-1 invariances and the first atom" begin
+    (; x, cell, types) = fixture_config("small_cubic")
+    n = size(x, 2)
+    θ = 0.9
+    Q = [cos(θ) 0 sin(θ); 0 1 0; -sin(θ) 0 cos(θ)]
+    for name in ("dpa1", "se_atten_v2")
+        pot = DeepPotential(model_path(name); skin=0.0)
+        r = evaluate(pot, x, cell, types)
+        rq = evaluate(pot, Q * x, Q * cell, types)
+        @test rq.energy ≈ r.energy rtol = 1e-12
+        @test rq.forces ≈ Q * r.forces atol = 1e-10
+        rt = evaluate(pot, x .+ [1.3, 0.2, -0.6], cell, types)
+        @test rt.energy ≈ r.energy rtol = 1e-12
+        # Permutations that keep the first atom first.
+        p = [1; 1 .+ randperm(Xoshiro(2), n - 1)]
+        rp = evaluate(pot, x[:, p], cell, types[p])
+        @test rp.energy ≈ r.energy rtol = 1e-12
+        @test rp.forces ≈ r.forces[:, p] atol = 1e-10
+    end
+    # In concat mode the empty neighbor slots carry the first atom's type, as in deepmd-kit,
+    # so the energy depends on which atom comes first. deepmd-kit 3.2.0's energies (PyTorch
+    # backend) with the first atom of each type moved to the front:
+    pot = DeepPotential(model_path("dpa1"))
+    for (t, e) in zip(1:3, (13.538390747486105, 13.496364666642599, 13.48873854939286))
+        i = findfirst(==(t), types)
+        p = [i; setdiff(1:n, i)]
+        @test evaluate(pot, x[:, p], cell, types[p]; forces=false).energy ≈ e atol = 1e-10
+    end
+end

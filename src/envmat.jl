@@ -24,6 +24,18 @@ second derivatives.
 end
 
 """
+    slot_distances(D, mask)
+
+Neighbor distances (1 × nnei × natoms), 1 for padding (where `mask`, shaped like the
+result, is 0), which keeps the norm differentiable. The squares are summed in the order the
+pullbacks use: near the cutoff the switch function's polynomial loses most of its
+precision to cancellation, and the derivatives through the normalized directions rely on
+it rounding the same way in both passes.
+"""
+slot_distances(D::AbstractArray{T, 3}, m) where {T} =
+    sqrt.(D[1:1, :, :] .^ 2 .+ D[2:2, :, :] .^ 2 .+ D[3:3, :, :] .^ 2 .+ (1 .- m))
+
+"""
     env_matrix(D, mask, rcut_smth, rcut; protection=0, radial_only=false)
 
 Rows `w(r) (1/(r + p), x/(r + p)², y/(r + p)², z/(r + p)²)` for displacements `D`
@@ -33,8 +45,7 @@ is 1 for real neighbors and 0 for padding, whose rows are zero. Returns 4 (or 1)
 function env_matrix(D::AbstractArray{T, 3}, mask::AbstractMatrix, rcut_smth, rcut;
                     protection=0, radial_only::Bool=false) where {T}
     m = reshape(mask, 1, size(mask)...)
-    # Padding has D = 0; r = 1 there keeps the norm differentiable.
-    r = sqrt.(sum(abs2, D; dims=1) .+ (1 .- m))
+    r = slot_distances(D, m)
     inv_r = 1 ./ (r .+ T(protection))
     w = smooth_weight.(r, rcut_smth, rcut) .* m
     radial_only && return w .* inv_r

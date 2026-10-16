@@ -60,6 +60,15 @@ kj_nm(f) = f * 964.8533212331002     # eV/Å -> kJ/mol/nm
     @test_throws ArgumentError potential_energy(bad)
 end
 
+# DPA-1's forces use hand-written derivatives too, so they work with Molly loaded.
+@testset "Molly with $name" for name in ("dpa1", "se_atten_v2")
+    ref = fixture_reference(name, "triclinic")
+    sys = molly_system("triclinic", DeepPotential(model_path(name)))
+    @test ustrip.(reduce(hcat, forces(sys))) ≈ kj_nm.(ref.forces) atol = 1e-8
+    @test ustrip(u"kJ/mol", potential_energy(sys)) ≈ kj(ref.energy) atol = 1e-8
+    @test ustrip.(u"kJ/mol", Molly.virial(sys)) ≈ kj.(ref.virial) atol = 1e-8
+end
+
 # Simulations with the trained binary Lennard-Jones model (see fixtures/lj/README.md).
 
 const LJ_MASSES = Dict("Ar" => 39.948u"g/mol", "Kr" => 83.798u"g/mol")
