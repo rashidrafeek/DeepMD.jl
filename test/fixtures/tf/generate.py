@@ -1,13 +1,18 @@
-"""TensorFlow frozen models (.pb), plain and compressed, with deepmd-kit reference outputs.
+"""TensorFlow frozen models (.pb) with deepmd-kit reference outputs.
 
-Trains two small se_e2_a models (type_one_side true and false) for a few hundred steps on
-the Lennard-Jones data from ../lj (run ../lj/generate_data.py first), freezes them and
-compresses them. Writes ../models/se_e2_a_tf*.pb and ../tf_reference.h5.
+Trains small se_e2_a models (type_one_side true and false, each also compressed) and
+se_atten models for a few hundred steps on the Lennard-Jones data from ../lj (run
+../lj/generate_data.py first) and freezes them. Writes ../models/<name>.pb and adds
+deepmd-kit's outputs to ../tf_reference.h5.
+
+Models that already exist are kept, and only references missing from tf_reference.h5 are
+added, so committed fixtures do not change; --retrain trains and evaluates everything again.
 
 Run with deepmd-kit >= 3.2 and TensorFlow, e.g. the dpmolly micromamba environment:
-    ~/micromamba/envs/dpmolly/bin/python generate.py
+    ~/micromamba/envs/dpmolly/bin/python generate.py [--retrain]
 """
 
+import argparse
 import json
 import os
 import shutil
@@ -25,17 +30,28 @@ DP = os.path.join(os.path.dirname(sys.executable), "dp")
 STEPS = 300
 
 
-def train_input(type_one_side):
+def se_e2_a(type_one_side):
+    return {"type": "se_e2_a", "rcut": 6.0, "rcut_smth": 1.0, "sel": [24, 24],
+            "neuron": [4, 8], "axis_neuron": 4, "resnet_dt": False,
+            "type_one_side": type_one_side, "seed": 1}
+
+
+# sel 24 leaves empty slots in lj_frame and cluster and truncates small_triclinic's
+# neighbors. set_davg_zero = false makes the empty slots matter.
+def se_atten(type_one_side, attn_dotr):
+    return {"type": "se_atten", "rcut": 6.0, "rcut_smth": 1.0, "sel": 24,
+            "neuron": [4, 8], "axis_neuron": 4, "resnet_dt": False, "attn": 8,
+            "attn_layer": 2, "attn_dotr": attn_dotr, "attn_mask": False,
+            "set_davg_zero": False, "type_one_side": type_one_side, "seed": 1}
+
+
+def train_input(descriptor, type_embedding=None):
+    model = {"type_map": ["Ar", "Kr"], "descriptor": descriptor,
+             "fitting_net": {"neuron": [16, 16], "resnet_dt": True, "seed": 1}}
+    if type_embedding is not None:
+        model["type_embedding"] = type_embedding
     return {
-        "model": {
-            "type_map": ["Ar", "Kr"],
-            "descriptor": {
-                "type": "se_e2_a", "rcut": 6.0, "rcut_smth": 1.0, "sel": [24, 24],
-                "neuron": [4, 8], "axis_neuron": 4, "resnet_dt": False,
-                "type_one_side": type_one_side, "seed": 1,
-            },
-            "fitting_net": {"neuron": [16, 16], "resnet_dt": True, "seed": 1},
-        },
+        "model": model,
         "learning_rate": {"type": "exp", "start_lr": 0.002, "stop_lr": 1e-4, "decay_steps": 100},
         "loss": {"type": "ener", "start_pref_e": 0.02, "limit_pref_e": 1,
                  "start_pref_f": 1000, "limit_pref_f": 1, "start_pref_v": 0, "limit_pref_v": 0},
@@ -47,25 +63,41 @@ def train_input(type_one_side):
     }
 
 
+# name: (training input, whether to compress it as well)
+MODELS = {
+    "se_e2_a_tf": (train_input(se_e2_a(False)), True),
+    "se_e2_a_tf_one_side": (train_input(se_e2_a(True)), True),
+    # A two-layer type embedding, with and without biases.
+    "se_atten_tf": (train_input(se_atten(False, True),
+                                {"neuron": [2, 4], "use_tebd_bias": True, "seed": 1}), False),
+    "se_atten_tf_one_side": (train_input(se_atten(True, False),
+                                         {"neuron": [2, 4], "use_tebd_bias": False, "seed": 1}), False),
+}
+
+
+def model_path(name):
+    return os.path.join(FIXTURES, "models", name + ".pb")
+
+
 def run(args, cwd):
     subprocess.run([DP, "--tf", *args], cwd=cwd, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def make_models():
-    paths = {}
-    for name, one_side in (("se_e2_a_tf", False), ("se_e2_a_tf_one_side", True)):
-        with tempfile.TemporaryDirectory() as tmp:
-            shutil.copytree(os.path.join(DATA, "train"), os.path.join(tmp, "train"))
-            with open(os.path.join(tmp, "input.json"), "w") as f:
-                json.dump(train_input(one_side), f)
-            run(["train", "input.json"], tmp)
-            run(["freeze", "-o", "frozen.pb"], tmp)
-            run(["compress", "-i", "frozen.pb", "-o", "compressed.pb", "-s", "0.05"], tmp)
-            for src, dst in (("frozen.pb", name), ("compressed.pb", name + "_compressed")):
-                paths[dst] = os.path.join(FIXTURES, "models", dst + ".pb")
-                shutil.copy(os.path.join(tmp, src), paths[dst])
-    return paths
+def make_model(name, train, compress):
+    """Train, freeze and maybe compress a model; returns the names of the files written."""
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(os.path.join(DATA, "train"), os.path.join(tmp, "train"))
+        with open(os.path.join(tmp, "input.json"), "w") as f:
+            json.dump(train, f)
+        run(["train", "input.json"], tmp)
+        run(["freeze", "-o", "frozen.pb"], tmp)
+        shutil.copy(os.path.join(tmp, "frozen.pb"), model_path(name))
+        if not compress:
+            return [name]
+        run(["compress", "-i", "frozen.pb", "-o", "compressed.pb", "-s", "0.05"], tmp)
+        shutil.copy(os.path.join(tmp, "compressed.pb"), model_path(name + "_compressed"))
+        return [name, name + "_compressed"]
 
 
 def structures():
@@ -98,28 +130,44 @@ def structures():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--retrain", action="store_true", help="train and evaluate all models again")
+    args = parser.parse_args()
     from deepmd.infer import DeepPot
 
-    paths = make_models()
-    with h5py.File(os.path.join(FIXTURES, "tf_reference.h5"), "w") as out:
+    names, fresh = [], set()
+    for name, (train, compress) in MODELS.items():
+        written = [name] + ([name + "_compressed"] if compress else [])
+        if args.retrain or not all(os.path.exists(model_path(n)) for n in written):
+            fresh.update(make_model(name, train, compress))
+        names += written
+    with h5py.File(os.path.join(FIXTURES, "tf_reference.h5"), "w" if args.retrain else "a") as out:
         for sname, (x, cell, atype) in structures().items():
+            if f"configs/{sname}" in out:
+                continue
             g = out.create_group(f"configs/{sname}")
             g["coord"] = x
             g["atype"] = atype.astype(np.int32)
             if cell is not None:
                 g["cell"] = cell
-        for mname, path in paths.items():
-            dp = DeepPot(path)
-            for sname, (x, cell, atype) in structures().items():
+        for mname in names:
+            todo = [s for s in structures() if mname in fresh or f"models/{mname}/{s}" not in out]
+            if not todo:
+                continue
+            dp = DeepPot(model_path(mname))
+            for sname in todo:
+                x, cell, atype = structures()[sname]
                 e, f, v, ae, av = dp.eval(x.reshape(1, -1), None if cell is None else cell.reshape(1, -1),
                                           atype, atomic=True)
+                if f"models/{mname}/{sname}" in out:
+                    del out[f"models/{mname}/{sname}"]
                 g = out.create_group(f"models/{mname}/{sname}")
                 g["energy"] = e.reshape(())
                 g["force"] = f.reshape(-1, 3)
                 g["virial"] = v.reshape(3, 3)
                 g["atom_energy"] = ae.reshape(-1)
                 g["atom_virial"] = av.reshape(-1, 3, 3)
-            print(mname, os.path.getsize(path), "bytes")
+            print(mname, os.path.getsize(model_path(mname)), "bytes")
 
 
 if __name__ == "__main__":

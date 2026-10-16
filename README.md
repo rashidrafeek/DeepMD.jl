@@ -11,14 +11,19 @@ is needed at run time. For the Python-backed wrapper, see DeepMD.jl.
 
 - `se_e2_a`, with `type_one_side` either way, compressed or not;
 - DPA-1 (`dpa1`, also called `se_atten`) and `se_atten_v2`, with type embeddings and
-  attention layers, from `.dp` files, not compressed.
+  attention layers, not compressed. From TensorFlow graphs, `se_atten` in its default
+  `concat` mode without `smooth_type_embedding`.
 
-Results match deepmd-kit to about 1e-14 in Float64. Other descriptors and options fail to
-load with an error naming them.
+Results match deepmd-kit to about 1e-14 in Float64. The exception is TensorFlow
+`se_atten` models with neighbors within about 0.02 Å of the cutoff: there deepmd-kit's
+switch function keeps only about half its digits, and its C++ code rounds it differently,
+so forces differ by up to 1e-10 eV/Å. Other descriptors and options fail to load with an
+error naming them.
 
-In DPA-1's default `concat` mode, deepmd-kit gives the empty neighbor slots the type
-embedding of the structure's first atom, so the energy depends slightly on which atom
-comes first. DeepMDMolly does the same, to match deepmd-kit's results.
+In DPA-1's default `concat` mode, deepmd-kit's PyTorch and NumPy backends give the empty
+neighbor slots the type embedding of the structure's first atom, so the energy depends
+slightly on which atom comes first. Its TensorFlow backend gives them a zero type
+embedding instead. DeepMDMolly does the same as the backend the model comes from.
 
 ## Models
 
@@ -31,10 +36,12 @@ comes first. DeepMDMolly does the same, to match deepmd-kit's results.
 - **`.pb`**: TensorFlow frozen models, read directly (no TensorFlow needed), including
   models compressed with `dp compress`. Their embedding networks are tables, which
   DeepMDMolly evaluates as deepmd-kit does. The graph must embed its training script,
-  as graphs frozen by recent deepmd-kit versions do. `read_pb` returns the model tree;
-  `write_dp(path, read_pb("model.pb"))` saves an uncompressed model as a `.dp` file that
-  deepmd-kit can use too. (deepmd-kit's own `dp convert-backend` drops a compressed
-  model's tables, leaving a `.dp` without embedding networks.)
+  as graphs frozen by deepmd-kit 2.2 and 3.x do. `read_pb` returns the model tree;
+  `write_dp(path, read_pb("model.pb"))` saves an uncompressed se_e2_a model as a `.dp`
+  file that deepmd-kit can use too. (deepmd-kit's own `dp convert-backend` drops a
+  compressed model's tables, leaving a `.dp` without embedding networks.) A TensorFlow
+  `se_atten` model's tree describes TensorFlow's version of the descriptor, which only
+  DeepMDMolly reads.
 
 ## Usage
 

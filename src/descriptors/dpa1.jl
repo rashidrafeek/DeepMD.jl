@@ -11,7 +11,9 @@ atom. A linear projection gives queries, keys and values (normalized per neighbo
 products, with padding keys masked (or, when `smooth`, all logits scaled by both
 neighbors' switch values around a shift of -20), padding queries zeroed, and, when `dotr`,
 each weight multiplied by the cosine between the two neighbors' directions. The output is
-`LayerNorm(G + out_proj(weights × values))`.
+`LayerNorm(G + out_proj(weights × values))`. The normalization divides by
+`sqrt(max(|x|², norm_floor))`: deepmd-kit's TensorFlow backend has a floor of 1e-12, the
+others none.
 
 Parameters: `in_proj` and `out_proj` (dense layers) and the layer norm's `ln_weight` and
 `ln_bias`.
@@ -23,6 +25,7 @@ struct GatedAttention{L <: DPLayer}
     dotr::Bool
     smooth::Bool
     ln_eps::Float64
+    norm_floor::Float64
     in_proj::L
     out_proj::L
 end
@@ -44,7 +47,10 @@ descriptor `T[1:axis_neuron, :] Tᵀ`, followed by the atom's own type embedding
 `concat_output_tebd`.
 
 Empty neighbor slots take part as in deepmd-kit: their `R` rows are `-davg ./ dstd`, and
-they carry the type of the structure's first atom (`ctx.neighbor_types`).
+they carry the type of the structure's first atom (`ctx.neighbor_types`), or with
+`zero_padding` a zero type embedding, as in deepmd-kit's TensorFlow backend. The neighbor
+directions in the attention are `v / sqrt(max(|v|², dir_floor))`, with `dir_floor` 1e-24
+(TensorFlow: 1e-12).
 
 Parameters: `type_embedding`, `embedding`, `embedding_strip` (`nothing` in concat mode) and
 `attention` (one entry per layer). State: `davg` and `dstd` (4 × nnei × ntypes).
@@ -61,6 +67,8 @@ struct DescrptDPA1{TE <: DPNet, E <: DPNet, S <: Union{Nothing, DPNet}, A <: Gat
     smooth::Bool
     concat_output_tebd::Bool
     protection::Float64
+    zero_padding::Bool
+    dir_floor::Float64
     type_embedding::TE
     embedding::E
     embedding_strip::S
@@ -112,17 +120,19 @@ function switch_weights(D::AbstractArray{T, 3}, mask::AbstractMatrix, rcut_smth,
     return smooth_weight.(r, rcut_smth, rcut) .* mask
 end
 
-# Unit directions from the normalized environment matrix, zero for padding, with
-# deepmd-kit's floor of 1e-12 on the norm. (Taking the square root after the floor keeps
-# the derivative finite at zero.)
-function slot_directions(R::AbstractArray{T, 3}) where {T}
+# Unit directions from the normalized environment matrix, zero for padding, with a floor
+# on the squared norm (`dir_floor`). Taking the square root after the floor keeps the
+# derivative finite at zero.
+function slot_directions(R::AbstractArray{T, 3}, floor) where {T}
     v = R[2:4, :, :]
-    return v ./ sqrt.(max.(sum(abs2, v; dims=1), T(1e-24)))
+    return v ./ sqrt.(max.(sum(abs2, v; dims=1), T(floor)))
 end
 
-# Concat mode's embedding network input for each slot: [s; t_neighbor; t_center].
+# Concat mode's embedding network input for each slot: [s; t_neighbor; t_center], with
+# t_neighbor zero for empty slots when zero_padding.
 function concat_input(d::DescrptDPA1, s, tebd, ctx)
     tn = tebd[:, vec(ctx.neighbor_types)]
+    d.zero_padding && (tn = tn .* reshape(ctx.mask, 1, :))
     d.type_one_side && return vcat(s, tn)
     return vcat(s, tn, tebd[:, repeat(ctx.types; inner=size(ctx.neighbor_types, 1))])
 end
@@ -167,9 +177,10 @@ function attention_layer(a::GatedAttention, G::AbstractArray{T, 3}, mask, dirs, 
     qkv = reshape(layer_forward(a.in_proj, reshape(G, ng, :), p.in_proj), :, nnei, nat)
     q, k, v = qkv[1:h, :, :], qkv[(h + 1):(2h), :, :], qkv[(2h + 1):(3h), :, :]
     if a.normalize
-        q = q ./ sqrt.(sum(abs2, q; dims=1))
-        k = k ./ sqrt.(sum(abs2, k; dims=1))
-        v = v ./ sqrt.(sum(abs2, v; dims=1))
+        floor = T(a.norm_floor)
+        q = q ./ sqrt.(max.(sum(abs2, q; dims=1), floor))
+        k = k ./ sqrt.(max.(sum(abs2, k; dims=1), floor))
+        v = v ./ sqrt.(max.(sum(abs2, v; dims=1), floor))
     end
     # Logits with keys along the first axis and queries along the second.
     logits = batched_mul(batched_transpose(k), q .* T(a.scaling))
@@ -197,7 +208,7 @@ function dpa1_forward(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, dst
     tebd = type_embeddings(d, ps, T)
     G = neighbor_embedding(d, R, sw, tebd, ctx, ps)
     if !isempty(d.attention)
-        dirs = slot_directions(R)
+        dirs = slot_directions(R, d.dir_floor)
         for (a, p) in zip(d.attention, ps.attention)
             G = attention_layer(a, G, ctx.mask, dirs, sw, p)
         end
@@ -221,7 +232,7 @@ function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) wher
     sw = switch_weights(D, ctx.mask, d.rcut_smth, d.rcut)
     tebd = type_embeddings(d, ps, T)
     G, embedding_back = neighbor_embedding_pullback(d, R, sw, tebd, ctx, ps)
-    dirs = slot_directions(R)
+    dirs = slot_directions(R, d.dir_floor)
     attention_backs = []
     for (a, p) in zip(d.attention, ps.attention)
         G, back = attention_pullback(a, G, ctx.mask, dirs, sw, p)
@@ -246,7 +257,7 @@ function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) wher
             ΔG = back(ΔG, Δdirs, Δsw)
         end
         embedding_back(ΔG, ΔR, Δsw)
-        slot_directions_pullback!(ΔR, Δdirs, R)
+        slot_directions_pullback!(ΔR, Δdirs, R, d.dir_floor)
         ΔD = env_matrix_pullback(ΔR ./ dstd, D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection)
         return switch_pullback!(ΔD, Δsw, D, ctx.mask, d.rcut_smth, d.rcut)
     end
@@ -286,7 +297,12 @@ function attention_pullback(a::GatedAttention, G::Array{T, 3}, mask, dirs, sw, p
     qkv3 = reshape(qkv, :, nnei, nat)
     q, k, v = qkv3[1:h, :, :], qkv3[(h + 1):(2h), :, :], qkv3[(2h + 1):(3h), :, :]
     if a.normalize
-        nq, nk, nv = (sqrt.(sum(abs2, x; dims=1)) for x in (q, k, v))
+        # Norms after the floor, and whether each vector is above it.
+        floor = T(a.norm_floor)
+        (nq, pq), (nk, pk), (nv, pv) = map((q, k, v)) do x
+            n2 = sum(abs2, x; dims=1)
+            sqrt.(max.(n2, floor)), n2 .> floor
+        end
         q, k, v = q ./ nq, k ./ nk, v ./ nv
     end
     scale = T(a.scaling)
@@ -337,9 +353,11 @@ function attention_pullback(a::GatedAttention, G::Array{T, 3}, mask, dirs, sw, p
         Δq = batched_mul(k, ΔL) .* scale
         Δk = batched_mul(q .* scale, permutedims(ΔL, (2, 1, 3)))
         if a.normalize
-            Δq = (Δq .- q .* sum(q .* Δq; dims=1)) ./ nq
-            Δk = (Δk .- k .* sum(k .* Δk; dims=1)) ./ nk
-            Δv = (Δv .- v .* sum(v .* Δv; dims=1)) ./ nv
+            # Above the floor x / |x|, whose derivative projects out x's direction;
+            # below it x / sqrt(floor).
+            Δq = (Δq .- pq .* q .* sum(q .* Δq; dims=1)) ./ nq
+            Δk = (Δk .- pk .* k .* sum(k .* Δk; dims=1)) ./ nk
+            Δv = (Δv .- pv .* v .* sum(v .* Δv; dims=1)) ./ nv
         end
         Δqkv = zeros(T, size(qkv3))
         Δqkv[1:h, :, :] .= Δq
@@ -352,21 +370,22 @@ function attention_pullback(a::GatedAttention, G::Array{T, 3}, mask, dirs, sw, p
 end
 
 # Adds the gradient through slot_directions to ΔR.
-function slot_directions_pullback!(ΔR::Array{T, 3}, Δdirs::Array{T, 3}, R::Array{T, 3}) where {T}
+function slot_directions_pullback!(ΔR::Array{T, 3}, Δdirs::Array{T, 3}, R::Array{T, 3}, floor) where {T}
+    floor, nmin = T(floor), sqrt(T(floor))
     @inbounds for i in axes(R, 3), k in axes(R, 2)
         x, y, z = R[2, k, i], R[3, k, i], R[4, k, i]
         gx, gy, gz = Δdirs[1, k, i], Δdirs[2, k, i], Δdirs[3, k, i]
         n2 = x^2 + y^2 + z^2
-        if n2 > T(1e-24)
+        if n2 > floor
             n = sqrt(n2)
             c = (x * gx + y * gy + z * gz) / n2
             ΔR[2, k, i] += (gx - x * c) / n
             ΔR[3, k, i] += (gy - y * c) / n
             ΔR[4, k, i] += (gz - z * c) / n
         else
-            ΔR[2, k, i] += gx / T(1e-12)
-            ΔR[3, k, i] += gy / T(1e-12)
-            ΔR[4, k, i] += gz / T(1e-12)
+            ΔR[2, k, i] += gx / nmin
+            ΔR[3, k, i] += gy / nmin
+            ΔR[4, k, i] += gz / nmin
         end
     end
     return ΔR
@@ -386,7 +405,7 @@ function switch_pullback!(ΔD::Array{T, 3}, Δsw::Matrix{T}, D::Array{T, 3}, mas
     return ΔD
 end
 
-function build_attention_layer(data::AbstractDict, ::Type{T}) where {T}
+function build_attention_layer(data::AbstractDict, ::Type{T}; norm_floor=0.0) where {T}
     layer = data["attention_layer"]
     get(layer, "num_heads", 1) == 1 ||
         throw(ArgumentError("DPA-1 attention with more than one head is not supported"))
@@ -403,7 +422,7 @@ function build_attention_layer(data::AbstractDict, ::Type{T}) where {T}
     ng = in_proj.in_dims
     w, b = norm["@variables"]["w"], norm["@variables"]["b"]
     a = GatedAttention(hidden, scaling, Bool(layer["normalize"]), Bool(layer["dotr"]),
-                       Bool(layer["smooth"]), Float64(norm["eps"]), in_proj, out_proj)
+                       Bool(layer["smooth"]), Float64(norm["eps"]), Float64(norm_floor), in_proj, out_proj)
     ps = (; in_proj=in_ps, out_proj=out_ps,
             ln_weight=w === nothing ? ones(T, ng) : Vector{T}(vec(w)),
             ln_bias=b === nothing ? zeros(T, ng) : Vector{T}(vec(b)))
@@ -416,8 +435,11 @@ function single_network(data::AbstractDict, ::Type{T}) where {T}
     return only(nets), only(ps)
 end
 
+# A tree from read_pb has `"tensorflow" => true`: deepmd-kit's TensorFlow se_atten, which
+# gives empty neighbor slots a zero type embedding and floors squared norms at 1e-12.
 function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
     kind = data["type"]
+    tf = Bool(get(data, "tensorflow", false))
     isempty(data["exclude_types"]) ||
         throw(ArgumentError("$kind with exclude_types is not supported yet"))
     data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))
@@ -430,10 +452,12 @@ function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
         throw(ArgumentError("compressed $kind models are not supported yet"))
     mode = get(data, "tebd_input_mode", kind == "se_atten_v2" ? "strip" : "concat")
     mode in ("concat", "strip") || throw(ArgumentError("unknown tebd_input_mode \"$mode\""))
+    tf && mode == "strip" && throw(ArgumentError("TensorFlow $kind models in strip mode are not supported yet"))
     tebd_net, tebd_ps = build_net(data["type_embedding"]["embedding"], T)
     net, net_ps = single_network(data["embeddings"], T)
     strip, strip_ps = mode == "strip" ? single_network(data["embeddings_strip"], T) : (nothing, nothing)
-    built = [build_attention_layer(l, T) for l in data["attention_layers"]["attention_layers"]]
+    built = [build_attention_layer(l, T; norm_floor=tf ? 1e-12 : 0.0)
+             for l in data["attention_layers"]["attention_layers"]]
     attention = isempty(built) ? GatedAttention{DPLayer{typeof(identity)}}[] : map(first, built)
     sel = Vector{Int}(data["sel"])
     length(sel) == 1 || throw(ArgumentError("$kind expects a single sel value, got $sel"))
@@ -441,7 +465,7 @@ function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
                     Int(data["axis_neuron"]), Int(ntypes), mode == "concat",
                     Bool(data["type_one_side"]), Bool(get(data, "smooth_type_embedding", kind == "se_atten_v2")),
                     Bool(data["concat_output_tebd"]), Float64(data["env_protection"]),
-                    tebd_net, net, strip, attention)
+                    tf, tf ? 1e-12 : 1e-24, tebd_net, net, strip, attention)
     first(tebd_net.layers).in_dims == ntypes ||
         throw(ArgumentError("the type embedding takes $(first(tebd_net.layers).in_dims) types, not $ntypes"))
     vars = data["@variables"]

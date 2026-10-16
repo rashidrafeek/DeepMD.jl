@@ -10,8 +10,9 @@ Running the tests needs no Python. No upstream model data is included.
   `models/<model>/<structure>`.
 - `models/lj_binary.dp` and `lj_reference.h5`: a small model trained on a binary
   Lennard-Jones liquid, for Molly simulations. See `lj/README.md`.
-- `models/se_e2_a_tf*.pb` and `tf_reference.h5`: TensorFlow frozen models, plain and
-  compressed. See [TensorFlow models](#tensorflow-models).
+- `models/se_e2_a_tf*.pb`, `models/se_atten_tf*.pb` and `tf_reference.h5`: TensorFlow
+  frozen models, se_e2_a plain and compressed, and se_atten. See
+  [TensorFlow models](#tensorflow-models).
 - `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary`) and
   `references.h5`. It needs deepmd-kit >= 3.2 with
   PyTorch, for example the `dpmolly` micromamba environment:
@@ -69,15 +70,23 @@ Arrays are stored row-major, so Julia's HDF5.jl reads them with reversed axes:
 
 ## TensorFlow models
 
-`tf/generate.py` trains two se_e2_a models with deepmd-kit's TensorFlow backend for 300
-steps on the Lennard-Jones data (`lj/data`, from `lj/generate_data.py`), freezes them and
-compresses them (`dp compress -s 0.05`):
+`tf/generate.py` trains these models with deepmd-kit's TensorFlow backend for 300 steps on
+the Lennard-Jones data (`lj/data`, from `lj/generate_data.py`) and freezes them; the
+se_e2_a models are also compressed (`dp compress -s 0.05`). All have type map
+`["Ar", "Kr"]`, rcut 6 Å, rcut_smth 1 Å, embedding 4-8, axis_neuron 4 and fitting 16-16
+with time steps.
 
 | Model | Descriptor |
 |---|---|
-| `se_e2_a_tf` | se_e2_a, type map `["Ar", "Kr"]`, rcut 6 Å, sel `[24, 24]`, embedding 4-8, axis_neuron 4, fitting 16-16 with time steps |
+| `se_e2_a_tf` | se_e2_a, sel `[24, 24]` |
 | `se_e2_a_tf_one_side` | same with `type_one_side = true` |
 | `*_compressed` | the same models with tabulated embedding networks |
+| `se_atten_tf` | se_atten, sel 24, 2 attention layers of width 8 with `attn_dotr`, type embedding 2-4 with biases, `set_davg_zero = false` |
+| `se_atten_tf_one_side` | same with `type_one_side = true`, without `attn_dotr` and without type embedding biases |
+
+With sel 24, the se_atten models leave neighbor slots empty in `lj_frame` and `cluster`
+and drop the farthest neighbors in `small_triclinic`. Without `set_davg_zero`, the empty
+slots contribute to the descriptor, which tests TensorFlow's zero type embedding for them.
 
 `tf_reference.h5` has structures under `configs/<structure>` and deepmd-kit's TensorFlow
 outputs under `models/<model>/<structure>`, laid out as in `references.h5`:
@@ -90,5 +99,8 @@ outputs under `models/<model>/<structure>`, laid out as in `references.h5`:
 | `close_pair` | `lj_frame` with one pair at 2.2 Å, within the tables' extrapolation range |
 
 ```bash
-~/micromamba/envs/dpmolly/bin/python tf/generate.py   # about 2 minutes
+~/micromamba/envs/dpmolly/bin/python tf/generate.py   # about 2 minutes per model
 ```
+
+It trains only models that are missing and adds only missing references, so the committed
+models stay as they are; `--retrain` makes everything again.

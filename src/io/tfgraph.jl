@@ -137,6 +137,7 @@ function parse_tensor(buf::Vector{UInt8}, range::UnitRange{Int})
     else
         T.(T <: AbstractFloat ? (T === Float32 ? floats : doubles) : (T === Bool ? ints .!= 0 : ints))
     end
+    isempty(values) && n > 0 && (values = T === String ? fill("", n) : zeros(T, n))   # no values: zeros
     length(values) == 1 && n > 1 && (values = fill(only(values), n))   # a splatted value
     length(values) == n ||
         throw(ArgumentError("TensorFlow constant has $(length(values)) values for shape $dims"))
@@ -176,13 +177,21 @@ end
     read_pb(path) -> Dict{String, Any}
 
 Read a deepmd-kit TensorFlow frozen model (`.pb`) into the serialized model tree that
-[`read_dp`](@ref) gives for a `.dp` file. Energy models with the `se_e2_a` descriptor are
-supported, including compressed ones (`dp compress`), whose embedding networks are
-tables. The graph must hold its training input, as models frozen by recent deepmd-kit
-versions do.
+[`read_dp`](@ref) gives for a `.dp` file. Energy models with these descriptors are
+supported:
 
-An uncompressed model's tree can be saved with [`write_dp`](@ref) and used by deepmd-kit.
-A compressed model's tree holds the tables in a form only DeepMDMolly reads.
+- `se_e2_a`, including compressed models (`dp compress`), whose embedding networks are
+  tables;
+- `se_atten` (DPA-1) with `tebd_input_mode = "concat"`, without `smooth_type_embedding`
+  or `attn_mask`, and not compressed.
+
+The graph must hold its training input, as models frozen by deepmd-kit 2.2 and 3.x do.
+
+An uncompressed se_e2_a model's tree can be saved with [`write_dp`](@ref) and used by
+deepmd-kit. A compressed model's tree holds the tables in a form only DeepMDMolly reads.
+So does an se_atten model's: TensorFlow's se_atten differs slightly from deepmd-kit's
+other backends (it gives empty neighbor slots a zero type embedding, and floors squared
+norms at 1e-12 when normalizing), which the tree marks with `"tensorflow" => true`.
 """
 function read_pb(path::AbstractString)
     g = TFGraph(path)
@@ -203,10 +212,18 @@ function tf_model_tree(g::TFGraph, model::AbstractDict)
     type_map = String.(split(constant(g, "model_attr/tmap")))
     ntypes = Int(constant(g, "descrpt_attr/ntypes"))
     length(type_map) == ntypes || throw(ArgumentError("type map $type_map does not have $ntypes types"))
-    descriptor = tf_se_e2_a_tree(g, model["descriptor"], ntypes)
-    ng = model["descriptor"]["neuron"][end]
-    fitting = tf_energy_fitting_tree(g, model["fitting_net"], ntypes,
-                                     ng * get(model["descriptor"], "axis_neuron", 4))
+    d = model["descriptor"]
+    kind = get(d, "type", "?")
+    if kind in ("se_e2_a", "se_a")
+        descriptor = tf_se_e2_a_tree(g, d, ntypes)
+        fitting = tf_energy_fitting_tree(g, model["fitting_net"], ntypes, false)
+    elseif kind in ("se_atten", "dpa1")
+        descriptor = tf_se_atten_tree(g, d, get(model, "type_embedding", Dict{String, Any}()), ntypes)
+        # One fitting network for all types, on the descriptor and the atom's type embedding.
+        fitting = tf_energy_fitting_tree(g, model["fitting_net"], ntypes, true)
+    else
+        throw(ArgumentError("descriptor \"$kind\" in TensorFlow models is not supported yet; supported: se_e2_a, se_atten"))
+    end
     return Dict{String, Any}(
         "@class" => "Model", "type" => "standard", "type_map" => type_map,
         "atom_exclude_types" => Any[], "pair_exclude_types" => Any[],
@@ -215,7 +232,8 @@ function tf_model_tree(g::TFGraph, model::AbstractDict)
 end
 
 function tf_layer_tree(w, b, idt, activation, resnet)
-    vars = Dict{String, Any}("w" => w, "b" => vec(b), "idt" => idt === nothing ? nothing : vec(idt))
+    vars = Dict{String, Any}("w" => w, "b" => b === nothing ? nothing : vec(b),
+                             "idt" => idt === nothing ? nothing : vec(idt))
     return Dict{String, Any}("@class" => "Layer", "activation_function" => activation,
                              "resnet" => resnet, "@variables" => vars)
 end
@@ -223,9 +241,6 @@ end
 optional_constant(g::TFGraph, name) = hasconstant(g, name) ? constant(g, name) : nothing
 
 function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer)
-    kind = get(d, "type", "?")
-    kind in ("se_e2_a", "se_a") ||
-        throw(ArgumentError("descriptor \"$kind\" in TensorFlow models is not supported yet; supported: se_e2_a"))
     sel = Vector{Int}(vec(constant(g, "descrpt_attr/sel")))
     nnei = sum(sel)
     one_side = get(d, "type_one_side", false)
@@ -290,11 +305,83 @@ function tf_tabulated_networks(g::TFGraph, tables, ntypes::Integer, one_side::Bo
     return networks
 end
 
+# An embedding network in `scope`, with variables matrix_l, bias_l and idt_l for layers
+# l = 1, 2, ... (bias and idt optional).
+function tf_scope_net(g::TFGraph, scope::AbstractString, activation)
+    layers = Any[]
+    while hasconstant(g, "$scope/matrix_$(length(layers) + 1)")
+        name(var) = "$scope/$(var)_$(length(layers) + 1)"
+        push!(layers, tf_layer_tree(constant(g, name("matrix")), optional_constant(g, name("bias")),
+                                    optional_constant(g, name("idt")), activation, true))
+    end
+    isempty(layers) && throw(ArgumentError("network variables $scope/matrix_1 not found"))
+    return Dict{String, Any}("layers" => layers)
+end
+
+# se_atten (DPA-1) as deepmd-kit's TensorFlow backend builds it, in concat mode: the type
+# embedding network type_embed_net on the one-hot types, the embedding network
+# filter_type_all, and attention layers attention_layer_i with separate query, key and
+# value projections (c_query, c_key, c_value), c_out and a layer norm.
+function tf_se_atten_tree(g::TFGraph, d::AbstractDict, te::AbstractDict, ntypes::Integer)
+    kind = d["type"]
+    for key in ("stripped_type_embedding", "smooth_type_embedding", "attn_mask")
+        get(d, key, false) == true && throw(ArgumentError("TensorFlow $kind models with $key are not supported yet"))
+    end
+    get(d, "tebd_input_mode", "concat") == "concat" ||
+        throw(ArgumentError("TensorFlow $kind models in strip mode are not supported yet"))
+    isempty(get(d, "exclude_types", Any[])) ||
+        throw(ArgumentError("TensorFlow $kind models with exclude_types are not supported yet"))
+    get(te, "use_econf_tebd", false) == true &&
+        throw(ArgumentError("type embeddings from electronic configurations (use_econf_tebd) are not supported yet"))
+    get(d, "lmax", 1) == 1 || throw(ArgumentError("TensorFlow $kind models with lmax > 1 are not supported yet"))
+    any(n -> n.op == "TabulateFusionSeAtten", values(g.nodes)) &&
+        throw(ArgumentError("compressed TensorFlow $kind models are not supported yet"))
+    sel = Vector{Int}(vec(constant(g, "descrpt_attr/sel")))
+    nnei = sum(sel)
+    activation = get(d, "activation_function", "tanh")
+    embedding = tf_scope_net(g, "filter_type_all", activation)
+    length(embedding["layers"]) == length(d["neuron"]) ||
+        throw(ArgumentError("expected $(length(d["neuron"])) embedding layers, found $(length(embedding["layers"]))"))
+    tebd = tf_scope_net(g, "type_embed_net", get(te, "activation_function", "tanh"))
+    eps = something(get(d, "ln_eps", nothing), 1e-3)   # TensorFlow's default
+    linear(w, b) = tf_layer_tree(w, b, nothing, "none", false)
+    attention = map(0:(get(d, "attn_layer", 2) - 1)) do i
+        scope = "attention_layer_$i"
+        q, k, v, o = ([constant(g, "$scope/$p/$var") for var in ("matrix", "bias")]
+                      for p in ("c_query", "c_key", "c_value", "c_out"))
+        # Keras names the layer norms layer_normalization, layer_normalization_1, ...
+        norm = only(filter(n -> occursin(Regex("^$scope/layer_normalization(_\\d+)?/gamma\$"), n), keys(g.nodes)))
+        Dict{String, Any}(
+            "attention_layer" => Dict{String, Any}(
+                "num_heads" => 1, "hidden_dim" => size(q[1], 1), "temperature" => 1.0,
+                "scaling_factor" => 1.0, "normalize" => true, "smooth" => false,
+                "dotr" => get(d, "attn_dotr", true),
+                "in_proj" => linear(vcat(q[1], k[1], v[1]), vcat(q[2], k[2], v[2])),
+                "out_proj" => linear(o...)),
+            "attn_layer_norm" => Dict{String, Any}(
+                "eps" => eps, "@variables" => Dict{String, Any}(
+                    "w" => constant(g, norm), "b" => constant(g, replace(norm, r"gamma$" => "beta")))))
+    end
+    return Dict{String, Any}(
+        "type" => kind, "tensorflow" => true, "rcut" => constant(g, "descrpt_attr/rcut"),
+        "rcut_smth" => get(d, "rcut_smth", 0.5), "sel" => sel,
+        "axis_neuron" => get(d, "axis_neuron", 4), "type_one_side" => get(d, "type_one_side", false),
+        "tebd_input_mode" => "concat", "smooth_type_embedding" => false, "concat_output_tebd" => true,
+        "env_protection" => get(d, "env_protection", 0.0), "exclude_types" => Any[],
+        "spin" => nothing, "env_mat" => Dict{String, Any}(),
+        "type_embedding" => Dict{String, Any}("embedding" => tebd),
+        "embeddings" => Dict{String, Any}("@class" => "NetworkCollection", "networks" => Any[embedding]),
+        "attention_layers" => Dict{String, Any}("attention_layers" => attention),
+        "@variables" => Dict{String, Any}(
+            "davg" => reshape(constant(g, "descrpt_attr/t_avg"), 4, nnei, ntypes),
+            "dstd" => reshape(constant(g, "descrpt_attr/t_std"), 4, nnei, ntypes)))
+end
+
 # Fitting network t: layer_k_type_t/{matrix, bias, idt} for k = 0, 1, ... and
-# final_layer_type_t. Hidden layers after the first add their input when the widths
-# match. The per-type energy bias t_bias_atom_e is added after the final layer; graphs
-# without it get zero.
-function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, dim_descrpt::Integer)
+# final_layer_type_t, or with `mixed` one network, layer_k and final_layer. Hidden layers
+# after the first add their input when the widths match. The per-type energy bias
+# t_bias_atom_e is added after the final layer; graphs without it get zero.
+function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mixed::Bool)
     get(f, "type", "ener") == "ener" ||
         throw(ArgumentError("TensorFlow fitting \"$(f["type"])\" is not supported; only \"ener\" is"))
     for key in ("fitting_attr/dfparam", "fitting_attr/daparam")
@@ -304,26 +391,32 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, di
     any(!isnothing, get(f, "atom_ener", Any[])) &&
         throw(ArgumentError("TensorFlow models with atom_ener are not supported yet"))
     activation = get(f, "activation_function", "tanh")
+    suffix(t) = mixed ? "" : "_type_$t"
+    first_layer = "layer_0$(suffix(0))/matrix"
+    hasconstant(g, first_layer) || throw(ArgumentError("fitting network variable $first_layer not found"))
+    # The input width, checked against the descriptor's when the model is built.
+    dim_descrpt = size(constant(g, first_layer), 2)
     widths = [dim_descrpt; Vector{Int}(f["neuron"])]
     function net(t)
         layers = Any[]
         for k in 0:(length(widths) - 2)
-            name(var) = "layer_$(k)_type_$(t)/$var"
+            name(var) = "layer_$(k)$(suffix(t))/$var"
             hasconstant(g, name("matrix")) ||
                 throw(ArgumentError("fitting network variable $(name("matrix")) not found"))
             residual = k >= 1 && widths[k + 2] == widths[k + 1]
             push!(layers, tf_layer_tree(constant(g, name("matrix")), constant(g, name("bias")),
                                         optional_constant(g, name("idt")), activation, residual))
         end
-        push!(layers, tf_layer_tree(constant(g, "final_layer_type_$(t)/matrix"),
-                                    constant(g, "final_layer_type_$(t)/bias"), nothing, "none", false))
+        push!(layers, tf_layer_tree(constant(g, "final_layer$(suffix(t))/matrix"),
+                                    constant(g, "final_layer$(suffix(t))/bias"), nothing, "none", false))
         return Dict{String, Any}("layers" => layers)
     end
     bias = hasconstant(g, "fitting_attr/t_bias_atom_e") ? vec(constant(g, "fitting_attr/t_bias_atom_e")) :
                                                           zeros(ntypes)
+    networks = mixed ? Any[net(0)] : Any[net(t) for t in 0:(ntypes - 1)]
     return Dict{String, Any}(
-        "type" => "ener", "dim_descrpt" => dim_descrpt, "mixed_types" => false,
+        "type" => "ener", "dim_descrpt" => dim_descrpt, "mixed_types" => mixed,
         "numb_fparam" => 0, "numb_aparam" => 0, "exclude_types" => Any[],
-        "nets" => Dict{String, Any}("@class" => "NetworkCollection", "networks" => Any[net(t) for t in 0:(ntypes - 1)]),
+        "nets" => Dict{String, Any}("@class" => "NetworkCollection", "networks" => networks),
         "@variables" => Dict{String, Any}("bias_atom_e" => reshape(bias, 1, ntypes)))
 end

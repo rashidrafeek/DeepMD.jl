@@ -1,9 +1,11 @@
-# TensorFlow frozen models, plain and compressed, against deepmd-kit's TensorFlow backend.
+# TensorFlow frozen models (se_e2_a plain and compressed, and se_atten) against deepmd-kit's
+# TensorFlow backend.
 
 using ADTypes: AutoForwardDiff
 
 const TF_REFERENCES = joinpath(FIXTURES, "tf_reference.h5")
-const TF_MODELS = ["se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_one_side", "se_e2_a_tf_one_side_compressed"]
+const TF_MODELS = ["se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_one_side", "se_e2_a_tf_one_side_compressed",
+                   "se_atten_tf", "se_atten_tf_one_side"]
 tf_model_path(name) = joinpath(FIXTURES, "models", "$name.pb")
 
 function tf_config(name)
@@ -27,17 +29,27 @@ end
 @testset "TensorFlow models: $name" for name in TF_MODELS
     pot = DeepPotential(tf_model_path(name))
     @test DeepMDMolly.type_map(pot) == ["Ar", "Kr"]
-    compressed = endswith(name, "compressed")
-    @test eltype(pot.model.descriptor.embeddings) <: (compressed ? DeepMDMolly.TabulatedNet : DeepMDMolly.DPNet)
+    if startswith(name, "se_atten")
+        @test pot.model.descriptor isa DeepMDMolly.DescrptDPA1
+        @test pot.model.descriptor.zero_padding
+    else
+        compressed = endswith(name, "compressed")
+        @test eltype(pot.model.descriptor.embeddings) <: (compressed ? DeepMDMolly.TabulatedNet : DeepMDMolly.DPNet)
+    end
+    # cluster, lj_frame and close_pair have a pair within 0.005 Å of the cutoff. There the
+    # switch function keeps only about half its digits, rounding differently in deepmd-kit's
+    # C++ (which evaluates it in another order); with attn_dotr, that gives se_atten force
+    # differences of about 2e-11 eV/Å and virial differences of 1e-10 eV.
+    vtol = startswith(name, "se_atten") ? 1e-9 : 1e-10
     @testset "$config" for config in tf_configs()
         (; x, cell, types) = tf_config(config)
         ref = tf_reference(name, config)
         r = evaluate(pot, x, cell, types; atomic=true)
         @test r.energy ≈ ref.energy atol = 1e-10
         @test r.forces ≈ ref.forces atol = 1e-10
-        @test r.virial ≈ ref.virial atol = 1e-10
+        @test r.virial ≈ ref.virial atol = vtol
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
-        @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
+        @test r.atom_virial ≈ ref.atom_virial atol = vtol
         @test evaluate(pot, x, cell, types; forces=false).energy ≈ r.energy
     end
 end
@@ -54,6 +66,35 @@ end
     @test compressed.energy ≈ plain.energy rtol = 1e-6
     @test compressed.forces ≈ plain.forces rtol = 1e-3
     @test_throws ArgumentError read_pb(model_path("se_e2_a"))   # an HDF5 file, not a graph
+end
+
+# TensorFlow's se_atten gives empty neighbor slots a zero type embedding, so unlike DPA-1
+# from .dp files, its energy does not depend on which atom comes first.
+@testset "TensorFlow se_atten: atom order and derivatives" for name in ("se_atten_tf", "se_atten_tf_one_side")
+    model, ps, st = load_model(tf_model_path(name))
+    pot = DeepPotential(model, ps, st; skin=0.0)
+    (; x, cell, types) = tf_config("lj_frame")
+    n = size(x, 2)
+    r = evaluate(pot, x, cell, types)
+    for t in 1:2
+        i = findfirst(==(t), types)
+        p = [i; setdiff(randperm(Xoshiro(3), n), i)]
+        rp = evaluate(pot, x[:, p], cell, types[p])
+        @test rp.energy ≈ r.energy rtol = 1e-12
+        @test rp.forces ≈ r.forces[:, p] atol = 1e-10
+    end
+    # The hand-written force derivatives against Zygote on the generic code. They differ by
+    # up to 1.5e-12 (cluster): for a neighbor 0.003 Å inside the cutoff, the squared
+    # direction norm is below TensorFlow's floor, so the switch function's derivative
+    # enters directly, and Zygote's, taken through the expanded polynomial, loses digits
+    # that the hand-written one, in factored form, keeps.
+    for config in tf_configs()
+        (; x, cell, types) = tf_config(config)
+        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
+        e, back = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
+        Gz = only(Zygote.gradient(D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
+        @test back(ones(length(e))) ≈ Gz rtol = 1e-11
+    end
 end
 
 @testset "compressed models: derivatives" begin
