@@ -126,7 +126,13 @@ def structures():
     x = x.copy()
     d = x[1] - x[0]
     x[1] = x[0] + 2.2 * d / np.linalg.norm(d)
-    return {"lj_frame": frame, "small_triclinic": small, "cluster": cluster, "close_pair": (x, c, t)}
+    # lj_frame compressed to 65 % with a fifth of the atoms Kr: every atom has more
+    # neighbors than the se_e2_a models' 48 slots, more than 24 of them Ar, so which
+    # neighbors fill the Kr section depends on how the backend selects them.
+    x0, c0, _ = frame
+    crowded = (0.65 * x0, 0.65 * c0, (rng.random(len(x0)) < 0.2).astype(np.int32))
+    return {"lj_frame": frame, "small_triclinic": small, "cluster": cluster, "close_pair": (x, c, t),
+            "crowded": crowded}
 
 
 def main():

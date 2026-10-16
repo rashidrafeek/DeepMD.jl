@@ -2,12 +2,8 @@
 # trajectory of the trained Lennard-Jones fixture model.
 #
 # The trajectory is run with DeepMDMolly; every logged frame is then evaluated by both
-# packages. `model.pth` is the PyTorch model that `test/fixtures/models/lj_binary.dp` was
-# converted from (see test/fixtures/lj/README.md).
-#
-# Run with deepmd-kit's Python environment:
-#   JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE=~/micromamba/envs/dpmolly/bin/python \
-#       julia --project=. compare.jl model.pth
+# packages, DeepMD.jl with `model.pth`, a PyTorch version of
+# `test/fixtures/models/lj_binary.dp`. See README.md for the setup.
 
 using DeepMDMolly
 import DeepMD

@@ -60,6 +60,28 @@ kj_nm(f) = f * 964.8533212331002     # eV/Å -> kJ/mol/nm
     @test_throws ArgumentError potential_energy(bad)
 end
 
+# Within a step, Molly asks for the energy of the structure whose forces it has just
+# computed. That energy is reused, but not in other steps or outside a simulation (step 0).
+@testset "Molly energy reuse within a step" begin
+    pot = DeepPotential(model_path("se_e2_a"))
+    sys = molly_system("small_cubic", pot)
+    fs = Molly.zero_forces(sys)
+    E(step_n; s=sys) = ustrip(u"kJ/mol", AtomsCalculators.potential_energy(s, pot; step_n))
+    AtomsCalculators.forces!(fs, sys, pot; step_n=3)
+    E0 = E(3)
+    @test E0 ≈ kj(fixture_reference("se_e2_a", "small_cubic").energy) atol = 1e-8
+    pot.st.out_bias .+= 0.5
+    shift = kj(0.5 * length(sys))
+    @test E(3) == E0
+    @test E(4) ≈ E0 + shift
+    @test E(0) ≈ E0 + shift
+    # Translated: the same energy, but another structure.
+    moved = System(sys; coords=[c .+ SVector(0.001, 0, 0)u"nm" for c in sys.coords])
+    @test E(3; s=moved) ≈ E0 + shift
+    AtomsCalculators.forces!(fs, sys, pot)   # step 0: forgets step 3's energy
+    @test E(3) ≈ E0 + shift
+end
+
 # DPA-1's forces use hand-written derivatives too, so they work with Molly loaded.
 @testset "Molly with $name" for name in ("dpa1", "se_atten_v2")
     ref = fixture_reference(name, "triclinic")

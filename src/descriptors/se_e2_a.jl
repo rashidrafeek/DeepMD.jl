@@ -10,7 +10,9 @@ The se_e2_a descriptor. For each atom, the normalized environment matrix `R`
 with `axis_neuron` varying fastest, the layout deepmd-kit uses.
 
 With `type_one_side`, neighbor type `t` uses embedding network `t`; otherwise center type
-`ti` and neighbor type `tj` use network `ti + (tj - 1) * ntypes`.
+`ti` and neighbor type `tj` use network `ti + (tj - 1) * ntypes`. With
+`per_type_neighbors`, neighbors are selected as in deepmd-kit's TensorFlow backend (see
+[`NeighborSpec`](@ref)).
 
 Parameters: `embeddings`, a vector with one entry per network. State: the statistics
 `davg` and `dstd` (4 × nnei × ntypes).
@@ -23,10 +25,11 @@ struct DescrptSeA{E <: AbstractVector} <: LuxCore.AbstractLuxLayer
     type_one_side::Bool
     protection::Float64
     ntypes::Int
+    per_type_neighbors::Bool
     embeddings::E
 end
 
-neighbor_specs(d::DescrptSeA) = (NeighborSpec(d.rcut, d.sel, false),)
+neighbor_specs(d::DescrptSeA) = (NeighborSpec(d.rcut, d.sel, false, d.per_type_neighbors),)
 output_dim(d::DescrptSeA) = out_dims(first(d.embeddings)) * d.axis_neuron
 max_width(d::DescrptSeA) = maximum(max_width, d.embeddings)
 
@@ -142,7 +145,8 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
     return desc, se_a_pullback
 end
 
-function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
+# `tensorflow`: the model comes from a TensorFlow graph, so neighbors are selected as there.
+function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
     isempty(data["exclude_types"]) ||
         throw(ArgumentError("se_e2_a with exclude_types is not supported yet"))
     data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))
@@ -154,7 +158,7 @@ function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
         throw(ArgumentError("expected $expected embedding networks, found $(length(nets))"))
     d = DescrptSeA(Float64(data["rcut"]), Float64(data["rcut_smth"]), Vector{Int}(data["sel"]),
                    Int(data["axis_neuron"]), Bool(data["type_one_side"]),
-                   Float64(data["env_protection"]), Int(ntypes), nets)
+                   Float64(data["env_protection"]), Int(ntypes), tensorflow, nets)
     vars = data["@variables"]
     st = (; davg=Array{T, 3}(vars["davg"]), dstd=Array{T, 3}(vars["dstd"]))
     size(st.davg) == (4, sum(d.sel), ntypes) ||

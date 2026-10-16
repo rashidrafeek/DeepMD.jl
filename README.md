@@ -5,9 +5,11 @@ A native Julia implementation of [deepmd-kit](https://github.com/deepmodeling/de
 TensorFlow frozen models (`.pb`, compressed or not) and evaluates them through the
 [AtomsCalculators](https://github.com/JuliaMolSim/AtomsCalculators.jl) interface or as a
 [Molly](https://github.com/JuliaMolSim/Molly.jl) interaction. No Python
-is needed at run time. For the Python-backed wrapper, see DeepMD.jl.
+is needed at run time. For the Python-backed wrapper, see
+[DeepMD.jl](https://github.com/rashidrafeek/DeepMD.jl).
 
-**Status:** inference with energy fitting and these descriptors:
+**Status:** inference with energy fitting (including `atom_ener`, from `.dp` files) and
+these descriptors:
 
 - `se_e2_a`, with `type_one_side` either way, compressed or not;
 - DPA-1 (`dpa1`, also called `se_atten`) and `se_atten_v2`, with type embeddings and
@@ -24,6 +26,18 @@ In DPA-1's default `concat` mode, deepmd-kit's PyTorch and NumPy backends give t
 neighbor slots the type embedding of the structure's first atom, so the energy depends
 slightly on which atom comes first. Its TensorFlow backend gives them a zero type
 embedding instead. DeepMDMolly does the same as the backend the model comes from.
+
+## Installation
+
+DeepMDMolly is not registered yet. It needs Julia 1.10 or later. Install it from its
+repository:
+
+```julia
+using Pkg
+Pkg.add(url="https://github.com/rashidrafeek/DeepMDMolly.jl")
+```
+
+The Molly interface loads with `using Molly`.
 
 ## Models
 
@@ -42,6 +56,13 @@ embedding instead. DeepMDMolly does the same as the backend the model comes from
   compressed model's tables, leaving a `.dp` without embedding networks.) A TensorFlow
   `se_atten` model's tree describes TensorFlow's version of the descriptor, which only
   DeepMDMolly reads.
+
+  deepmd-kit's backends select neighbors differently when an atom has more neighbors of
+  one type than `sel` allows. TensorFlow then still fills the other types' slots with
+  their nearest neighbors; the other backends fill them only from the atom's nearest
+  `sum(sel)` neighbors of any type. DeepMDMolly follows the backend of the file. For such
+  atoms, a `.dp` file made from a `.pb` (with `write_dp` or `dp convert-backend`) gives
+  different results from the `.pb`, in deepmd-kit as in DeepMDMolly.
 
 ## Usage
 
@@ -77,6 +98,9 @@ simulate!(sys, VelocityVerlet(dt=0.001u"ps"), 10_000)
   reused until an atom moves more than `skin / 2` or the box changes
   (`DeepPotential(path; skin=1.0)`, in Å).
 - The virial is provided, so the Berendsen, C-rescale and Monte Carlo barostats work.
+- Within a step, the energy computed with the forces is reused when Molly asks for the
+  energy of the same coordinates (for loggers and barostats). Calls outside a simulation
+  always evaluate the model.
 - Units are converted to the system's (nm and kJ/mol by default). Unitless systems are
   taken to be in nm and kJ/mol, as elsewhere in Molly.
 
@@ -95,14 +119,16 @@ Virials follow Molly and AtomsCalculators, `W = Σ r ⊗ f`. deepmd-kit stores t
 transpose: the total virial is symmetric, but per-atom virials are not.
 
 `load_model(path)` returns the model as a Lux layer with its parameters and state,
-`(model, ps, st)`.
+`(model, ps, st)`. `DeepPotential(model, ps, st)` evaluates them; changes to `ps` or `st`
+take effect on the next evaluation.
 
 ## Derivatives and performance
 
 Forces and virials come from hand-written derivatives of the model. The default
 `backend=nothing` uses them, and a force evaluation costs about 3× an energy
 evaluation. Atoms are processed in chunks that run in parallel on Julia's threads (start
-Julia with `-t`).
+Julia with `-t`). With more than one thread, BLAS runs on a single thread during an
+evaluation, and its thread count is restored afterwards.
 
 For a 2862-atom system with a small se_e2_a model (sel 54, embedding 8-16-32), forces take
 about 280 ms on 1 thread and 120 ms on 6 (`dev/benchmarks/scaling.jl`). DPA-1's attention
@@ -125,10 +151,23 @@ known issues:
 
 ## Tests
 
+From a clone of the repository:
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.test()'
+```
+
 `test/fixtures` holds models with random weights, a small trained model and small
 TensorFlow models (plain and compressed), with reference outputs from deepmd-kit, so the
 tests need no Python. One test reruns the fixture comparison on 4 threads in a
-subprocess. Run the Enzyme tests too with `DEEPMDMOLLY_TEST_ENZYME=true`.
+subprocess. The Enzyme tests take minutes to compile and run only on request:
+
+```bash
+DEEPMDMOLLY_TEST_ENZYME=true julia --project=. -e 'using Pkg; Pkg.test()'
+```
+
+Regenerating the fixtures needs deepmd-kit; see
+[test/fixtures/README.md](test/fixtures/README.md).
 
 ## License
 

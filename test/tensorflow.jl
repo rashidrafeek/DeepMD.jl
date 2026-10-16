@@ -35,6 +35,8 @@ end
     else
         compressed = endswith(name, "compressed")
         @test eltype(pot.model.descriptor.embeddings) <: (compressed ? DeepMDMolly.TabulatedNet : DeepMDMolly.DPNet)
+        # In crowded, TensorFlow's neighbor selection by type matters.
+        @test only(DeepMDMolly.neighbor_specs(pot.model)).per_type
     end
     # cluster, lj_frame and close_pair have a pair within 0.005 Å of the cutoff. There the
     # switch function keeps only about half its digits, rounding differently in deepmd-kit's
@@ -58,7 +60,10 @@ end
     (; x, cell, types) = tf_config("lj_frame")
     for name in ("se_e2_a_tf", "se_e2_a_tf_compressed")
         path = write_dp(joinpath(mktempdir(), "$name.dp"), read_pb(tf_model_path(name)))
-        @test evaluate(DeepPotential(path), x, cell, types).forces ≈ tf_reference(name, "lj_frame").forces atol = 1e-10
+        converted = DeepPotential(path)
+        @test evaluate(converted, x, cell, types).forces ≈ tf_reference(name, "lj_frame").forces atol = 1e-10
+        # As a .dp file, the model selects neighbors as deepmd-kit's other backends do.
+        @test !only(DeepMDMolly.neighbor_specs(converted.model)).per_type
     end
     # Compression changes the model only by the tables' interpolation error.
     plain = evaluate(DeepPotential(tf_model_path("se_e2_a_tf")), x, cell, types)

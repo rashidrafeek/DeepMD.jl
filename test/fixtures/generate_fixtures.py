@@ -42,6 +42,12 @@ SE_E2_A = {
     "type": "se_e2_a", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL,
     "neuron": EMBED, "axis_neuron": 4, "resnet_dt": True, "seed": 1,
 }
+DPA1 = {
+    "type": "dpa1", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL_MIXED,
+    "neuron": EMBED, "axis_neuron": 4, "tebd_dim": 8, "attn": 16, "attn_layer": 2,
+    "tebd_input_mode": "concat", "smooth_type_embedding": False, "resnet_dt": True,
+    "seed": 5,
+}
 MODELS = {
     "se_e2_a": SE_E2_A,
     "se_e2_a_two_side": {**SE_E2_A, "type_one_side": False, "seed": 2},
@@ -53,12 +59,7 @@ MODELS = {
         "type": "se_e3", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL,
         "neuron": [4, 8, 16], "resnet_dt": True, "seed": 4,
     },
-    "dpa1": {
-        "type": "dpa1", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL_MIXED,
-        "neuron": EMBED, "axis_neuron": 4, "tebd_dim": 8, "attn": 16, "attn_layer": 2,
-        "tebd_input_mode": "concat", "smooth_type_embedding": False, "resnet_dt": True,
-        "seed": 5,
-    },
+    "dpa1": DPA1,
     "se_atten_v2": {
         "type": "se_atten_v2", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL_MIXED,
         "neuron": EMBED, "axis_neuron": 4, "tebd_dim": 8, "attn": 16, "attn_layer": 2,
@@ -75,6 +76,14 @@ MODELS = {
             },
         ],
     },
+    "se_e2_a_atom_ener": {**SE_E2_A, "seed": 9},
+    "dpa1_atom_ener": {**DPA1, "seed": 10},
+}
+# With atom_ener, deepmd-kit subtracts the fitting network's output for a zero descriptor:
+# for the types given an energy (here O and C), or for all types with mixed types.
+FITTINGS = {
+    "se_e2_a_atom_ener": {**FITTING, "atom_ener": [1.0, None, -0.5]},
+    "dpa1_atom_ener": {**FITTING, "atom_ener": [None, 0.3, None]},
 }
 
 
@@ -210,6 +219,18 @@ def variable_paths(node, prefix=""):
         yield prefix, node.shape
 
 
+class FreshPot:
+    """deepmd-kit 3.2's PyTorch models with atom_ener fail on every evaluation after the
+    first ("a view of a leaf Variable that requires grad is being used in an in-place
+    operation"), so this loads the model again for each one."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def eval(self, *args, **kwargs):
+        return DeepPot(self.path).eval(*args, **kwargs)
+
+
 def evaluate(pot, cfg):
     cell = None if cfg["cell"] is None else cfg["cell"].reshape(1, 9)
     return pot.eval(cfg["coord"].reshape(1, -1), cell, cfg["atype"], atomic=True)
@@ -265,7 +286,8 @@ def main():
             group.attrs["max_neighbors_per_type"] = cfg["max_neighbors"]
 
         for model_name, descriptor in MODELS.items():
-            config = {"type_map": TYPE_MAP, "descriptor": descriptor, "fitting_net": FITTING}
+            config = {"type_map": TYPE_MAP, "descriptor": descriptor,
+                      "fitting_net": FITTINGS.get(model_name, FITTING)}
             model = get_model(json.loads(json.dumps(config)))
             serialized = model.serialize()
             set_statistics(rng, serialized)
@@ -275,7 +297,8 @@ def main():
             })
             pth_path = Path(tmp) / f"{model_name}.pth"
             deserialize_to_file(str(pth_path), load_dp_model(str(dp_path)))
-            pot_dp, pot_pt = DeepPot(str(dp_path)), DeepPot(str(pth_path))
+            pot_dp = DeepPot(str(dp_path))
+            pot_pt = (FreshPot if "atom_ener" in config["fitting_net"] else DeepPot)(str(pth_path))
 
             group = out.create_group(f"models/{model_name}")
             group.attrs["file"] = f"models/{model_name}.dp"

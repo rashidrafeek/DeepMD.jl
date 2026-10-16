@@ -435,11 +435,12 @@ function single_network(data::AbstractDict, ::Type{T}) where {T}
     return only(nets), only(ps)
 end
 
-# A tree from read_pb has `"tensorflow" => true`: deepmd-kit's TensorFlow se_atten, which
-# gives empty neighbor slots a zero type embedding and floors squared norms at 1e-12.
-function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
+# deepmd-kit's TensorFlow se_atten, whose tree from read_pb has `"tensorflow" => true`, gives
+# empty neighbor slots a zero type embedding and floors squared norms at 1e-12. (Its
+# neighbors, of mixed types, are selected as in the other backends.)
+function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
     kind = data["type"]
-    tf = Bool(get(data, "tensorflow", false))
+    tf = tensorflow || Bool(get(data, "tensorflow", false))
     isempty(data["exclude_types"]) ||
         throw(ArgumentError("$kind with exclude_types is not supported yet"))
     data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))

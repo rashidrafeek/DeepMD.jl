@@ -2,20 +2,21 @@
 # through `evaluate` and the AtomsCalculators interface.
 
 # Candidate neighbors from the last rebuild, reused while no atom has moved more than
-# skin / 2 and the cell is unchanged. Also the last structure's energy, since Molly asks
-# for the energy of the structure whose forces it has just computed.
+# skin / 2 and the cell is unchanged. Also, for the Molly extension, the energy of the
+# structure whose forces Molly computed in step `step` (see `step_energy`).
 mutable struct NeighborCache{T}
     candidates::Union{Nothing, Candidates}
     x_ref::Matrix{T}
     cell_ref::Union{Nothing, SMatrix{3, 3, T, 9}}
     rebuilds::Int
-    last_structure::Any
-    last_energy::T
+    step::Int
+    step_structure::Any
+    step_energy::T
     lock::ReentrantLock
 end
 
 NeighborCache{T}() where {T} =
-    NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, nothing, zero(T), ReentrantLock())
+    NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, 0, nothing, zero(T), ReentrantLock())
 
 """
     DeepPotential(path; precision=Float64, backend=nothing, skin=1.0)
@@ -122,33 +123,40 @@ energies.
 """
 function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
                   forces::Bool=true, atomic::Bool=false)
-    structure = (x, cell, types)
-    if !forces && !atomic
-        cached = lock(pot.cache.lock) do
-            isequal(pot.cache.last_structure, structure) ? pot.cache.last_energy : nothing
-        end
-        cached === nothing || return (; energy=cached)
-    end
     nb, order, ctx = prepare(pot, x, cell, types)
     (; model, ps, st) = pot
     if atomic || !forces
         e = nb.D isa Array{<:CPUFloat} ? first(chunked_energies(model, nb.D, ctx, ps, st; gradient=false)) :
                                           atomic_energies(model, nb.D, ctx, ps, st)
         energy = sum(e)
-        remember_energy!(pot.cache, structure, energy)
         atomic_out = (; atom_energy=e[order.iperm])
         forces || return atomic ? merge((; energy), atomic_out) : (; energy)
     end
     energy, G = energy_and_gradient(pot.backend, nb.D, model, ps, st, ctx)
-    remember_energy!(pot.cache, structure, energy)
     fv = forces_virial(G, nb, order; atomic)
     atomic || return (; energy, fv.forces, fv.virial)
     return (; energy, fv.forces, fv.virial, atomic_out.atom_energy, fv.atom_virial)
 end
 
-remember_energy!(cache::NeighborCache, (x, cell, types), energy) = lock(cache.lock) do
-    cache.last_structure = (copy(x), cell === nothing ? nothing : copy(cell), copy(types))
-    cache.last_energy = energy
+# Within a step, Molly asks for the energy of the structure whose forces it has just
+# computed, for loggers and barostats. The Molly extension records that energy with the
+# step number and reuses it for the same step and structure. Molly numbers the steps of a
+# simulation from 1. Calls outside a simulation pass step 0, whose energy is never reused,
+# so changes to the parameters or state between such calls take effect.
+function remember_step_energy!(pot::DeepPotential, step::Integer, structure, energy)
+    lock(pot.cache.lock) do
+        pot.cache.step = step
+        pot.cache.step_structure = step > 0 ? structure : nothing
+        pot.cache.step_energy = energy
+    end
+end
+
+function step_energy(pot::DeepPotential, step::Integer, structure)
+    step > 0 || return nothing
+    return lock(pot.cache.lock) do
+        c = pot.cache
+        c.step == step && isequal(c.step_structure, structure) ? c.step_energy : nothing
+    end
 end
 
 # The hand-written derivatives, for CPU arrays; Zygote otherwise.

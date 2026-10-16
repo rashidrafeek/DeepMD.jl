@@ -33,6 +33,11 @@ end
     @test size(st.descriptor.davg) == (4, 54, 3)
     @test length(ps.descriptor.embeddings) == 3
     @test length(load_model(model_path("se_e2_a_two_side"))[2].descriptor.embeddings) == 9
+    # atom_ener [1.0, None, -0.5] removes the vacuum contribution of O and C; with mixed
+    # types, any atom_ener removes it for all types.
+    @test model.fitting.vacuum == [false, false, false]
+    @test load_model(model_path("se_e2_a_atom_ener"))[1].fitting.vacuum == [true, false, true]
+    @test load_model(model_path("dpa1_atom_ener"))[1].fitting.vacuum == [true, true, true]
     # Float32 evaluation stays close to Float64.
     (; x, cell, types) = fixture_config("large_cubic")
     pot32 = DeepPotential(model_path("se_e2_a"); precision=Float32)

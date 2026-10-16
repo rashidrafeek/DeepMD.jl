@@ -188,7 +188,10 @@ supported:
 The graph must hold its training input, as models frozen by deepmd-kit 2.2 and 3.x do.
 
 An uncompressed se_e2_a model's tree can be saved with [`write_dp`](@ref) and used by
-deepmd-kit. A compressed model's tree holds the tables in a form only DeepMDMolly reads.
+deepmd-kit. As a `.dp` file, its neighbors are selected as deepmd-kit's other backends
+select them (see [`NeighborSpec`](@ref)), which differs from TensorFlow for atoms with
+more neighbors of one type than `sel` allows. A compressed model's tree holds the tables
+in a form only DeepMDMolly reads.
 So does an se_atten model's: TensorFlow's se_atten differs slightly from deepmd-kit's
 other backends (it gives empty neighbor slots a zero type embedding, and floors squared
 norms at 1e-12 when normalizing), which the tree marks with `"tensorflow" => true`.
@@ -388,7 +391,7 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
         hasconstant(g, key) && constant(g, key) != 0 &&
             throw(ArgumentError("TensorFlow models with frame or atomic parameters are not supported yet"))
     end
-    any(!isnothing, get(f, "atom_ener", Any[])) &&
+    any(!isnothing, something(get(f, "atom_ener", nothing), Any[])) &&
         throw(ArgumentError("TensorFlow models with atom_ener are not supported yet"))
     activation = get(f, "activation_function", "tanh")
     suffix(t) = mixed ? "" : "_type_$t"

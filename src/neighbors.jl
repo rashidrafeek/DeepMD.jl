@@ -9,23 +9,32 @@
 # lattice vectors, or `nothing` for a nonperiodic system.
 
 """
-    NeighborSpec(rcut, sel, mixed_types)
+    NeighborSpec(rcut, sel, mixed_types, per_type=false)
 
 One padded neighbor list a descriptor needs. With `mixed_types = false`, slots are split
 into sections of `sel[t]` slots for neighbors of type `t`; otherwise there are `sum(sel)`
 slots for neighbors of any type. Within that, neighbors are sorted by distance.
+
+The sections differ between deepmd-kit's backends when an atom has more neighbors of some
+type than `sel` allows. Its PyTorch and NumPy backends take the nearest `sum(sel)`
+neighbors of any type and sort those into the sections, so a type can get fewer than
+`sel[t]` neighbors although more are within `rcut`. Its TensorFlow backend, and
+`per_type`, fill each section with the nearest `sel[t]` neighbors of that type.
 """
 struct NeighborSpec
     rcut::Float64
     sel::Vector{Int}
     mixed_types::Bool
+    per_type::Bool
 end
+
+NeighborSpec(rcut, sel, mixed_types) = NeighborSpec(rcut, sel, mixed_types, false)
 
 nslots(spec::NeighborSpec) = sum(spec.sel)
 
 Base.:(==)(a::NeighborSpec, b::NeighborSpec) =
-    a.rcut == b.rcut && a.sel == b.sel && a.mixed_types == b.mixed_types
-Base.hash(s::NeighborSpec, h::UInt) = hash((s.rcut, s.sel, s.mixed_types), hash(NeighborSpec, h))
+    a.rcut == b.rcut && a.sel == b.sel && a.mixed_types == b.mixed_types && a.per_type == b.per_type
+Base.hash(s::NeighborSpec, h::UInt) = hash((s.rcut, s.sel, s.mixed_types, s.per_type), hash(NeighborSpec, h))
 
 """
     Candidates
@@ -192,7 +201,8 @@ end
 
 Fill each spec's slots the way deepmd-kit does: neighbors within `rcut` sorted by
 distance, the nearest `sum(sel)` kept, and then, unless `mixed_types`, the first `sel[t]`
-of each type `t` placed in that type's section.
+of each type `t` placed in that type's section. With `per_type`, all neighbors within
+`rcut` are candidates for the sections, not only the nearest `sum(sel)`.
 """
 function pad_neighbors(specs, x::AbstractMatrix{T}, cell, cand::Candidates, order::AtomOrder) where {T}
     nat = size(x, 2)
@@ -221,8 +231,11 @@ function pad_neighbors(specs, x::AbstractMatrix{T}, cell, cand::Candidates, orde
                 kept = 0
                 fill!(filled, 0)
                 for (r, j, d) in found
-                    (r > spec.rcut || kept == nsel) && break
-                    kept += 1
+                    r > spec.rcut && break
+                    if spec.mixed_types || !spec.per_type
+                        kept == nsel && break
+                        kept += 1
+                    end
                     if spec.mixed_types
                         slot = offset + kept
                     else

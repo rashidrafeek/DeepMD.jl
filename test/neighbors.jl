@@ -1,4 +1,4 @@
-# Neighbor search against brute force, and the reuse of candidates between calls.
+# Neighbor search against brute force, and what is reused between calls.
 
 using DeepMDMolly: find_candidates, Candidates, AtomOrder, NeighborSpec, pad_neighbors
 
@@ -46,25 +46,33 @@ end
     order = AtomOrder(types, 3)
     @test issorted(order.types)
     @test order.types == types[order.perm]
-    spec = NeighborSpec(4.0, [3, 4, 2], false)
-    nb = pad_neighbors((spec,), x, cell, find_candidates(x, cell, 4.0), order)
+    candidates = find_candidates(x, cell, 4.0)
     pairs = brute_force_pairs(x, cell, 4.0)
-    for s in 1:size(x, 2)
-        i = order.perm[s]
-        # deepmd-kit: the sum(sel) nearest, then at most sel[t] per type, nearest first.
-        near = sort([(norm(x[:, j] + cell * img - x[:, i]), j) for (ii, j, img) in pairs if ii == i])
-        kept = near[1:min(end, 9)]
-        for t in 1:3
-            want = [r for (r, j) in kept if types[j] == t][1:min(end, spec.sel[t])]
-            slots = (sum(spec.sel[1:(t - 1)]) + 1):sum(spec.sel[1:t])
-            got = [norm(nb.D[:, k, s]) for k in slots if nb.mask[k, s] == 1]
-            @test got ≈ want
-            @test all(types[order.perm[nb.index[k, s]]] == t for k in slots if nb.mask[k, s] == 1)
+    # (distance, neighbor) for the neighbors of atom i within the cutoff, nearest first.
+    near(i) = sort([(norm(x[:, j] + cell * img - x[:, i]), j) for (ii, j, img) in pairs if ii == i])
+    # Each type's section holds the nearest neighbors of that type among considered(i).
+    function check_sections(spec, considered)
+        nb = pad_neighbors((spec,), x, cell, candidates, order)
+        for s in 1:size(x, 2)
+            kept = considered(order.perm[s])
+            for t in 1:3
+                want = [r for (r, j) in kept if types[j] == t][1:min(end, spec.sel[t])]
+                slots = (sum(spec.sel[1:(t - 1)]) + 1):sum(spec.sel[1:t])
+                got = [norm(nb.D[:, k, s]) for k in slots if nb.mask[k, s] == 1]
+                @test got ≈ want
+                @test all(types[order.perm[nb.index[k, s]]] == t for k in slots if nb.mask[k, s] == 1)
+            end
+            pad = nb.mask[:, s] .== 0
+            @test all(nb.index[pad, s] .== s)
+            @test all(iszero, nb.D[:, pad, s])
         end
-        pad = nb.mask[:, s] .== 0
-        @test all(nb.index[pad, s] .== s)
-        @test all(iszero, nb.D[:, pad, s])
+        return nb
     end
+    # deepmd-kit's PyTorch and NumPy backends: the sum(sel) nearest, then at most sel[t]
+    # per type. Its TensorFlow backend: the sel[t] nearest of each type.
+    filled = check_sections(NeighborSpec(4.0, [3, 4, 2], false), i -> near(i)[1:min(end, 9)])
+    filled_tf = check_sections(NeighborSpec(4.0, [3, 4, 2], false, true), near)
+    @test sum(filled_tf.mask) > sum(filled.mask)
     # Mixed types: one section in distance order.
     mixed = NeighborSpec(4.0, [7], true)
     nbm = pad_neighbors((mixed,), x, cell, find_candidates(x, cell, 4.0), order)
@@ -100,4 +108,14 @@ end
     @test pot.cache.rebuilds == 3
     evaluate(pot, x4, nothing, types)
     @test pot.cache.rebuilds == 4
+end
+
+# Changes to a potential's parameters or state take effect on the next call.
+@testset "no stale energies" begin
+    (; x, cell, types) = fixture_config("small_cubic")
+    pot = DeepPotential(model_path("se_e2_a"))
+    e = evaluate(pot, x, cell, types).energy
+    pot.st.out_bias .+= 0.5
+    @test evaluate(pot, x, cell, types; forces=false).energy ≈ e + 0.5 * length(types)
+    @test evaluate(pot, x, cell, types; atomic=true).energy ≈ e + 0.5 * length(types)
 end

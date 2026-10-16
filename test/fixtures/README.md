@@ -35,6 +35,13 @@ residual time-step layers, and a 32-32-32 energy fitting net.
 | `dpa1` | DPA-1 (se_atten), sel 54, 2 attention layers, `tebd_input_mode = "concat"` |
 | `se_atten_v2` | se_atten_v2 (strip type embedding, smooth) |
 | `hybrid` | se_e2_a (4 Å) + se_e2_r (3 Å, sel `[8, 14, 6]`) |
+| `se_e2_a_atom_ener` | `se_e2_a` with fitting `atom_ener = [1.0, None, -0.5]` |
+| `dpa1_atom_ener` | `dpa1` with fitting `atom_ener = [None, 0.3, None]` |
+
+With `atom_ener`, deepmd-kit subtracts the fitting network's output for a zero descriptor:
+for O and C in `se_e2_a_atom_ener`, and, as the fitting has mixed types, for all types in
+`dpa1_atom_ener`. deepmd-kit 3.2's PyTorch models with `atom_ener` fail on every
+evaluation after the first, so the generator loads them again for each one.
 
 The descriptor statistics (`davg`, `dstd`) and output biases (`bias_atom_e`,
 `out_bias`) are random and nonzero so they affect the results. They keep the
@@ -97,6 +104,7 @@ outputs under `models/<model>/<structure>`, laid out as in `references.h5`:
 | `small_triclinic` | 12 random atoms in a skewed 7 Å cell; a pair 0.69 Å apart takes the compressed models beyond their tables |
 | `cluster` | nonperiodic, 10 atoms |
 | `close_pair` | `lj_frame` with one pair at 2.2 Å, within the tables' extrapolation range |
+| `crowded` | `lj_frame` compressed to a 10 Å cell, with 10 of the 64 atoms Kr. Atoms have 51 to 61 neighbors, more than the se_e2_a models' 48 slots, and 37 to 44 of the nearest 48 are Ar. TensorFlow fills the 24 Kr slots with the nearest Kr atoms, where deepmd-kit's other backends take only the Kr among the nearest 48; this changes the slots of 51 atoms |
 
 ```bash
 ~/micromamba/envs/dpmolly/bin/python tf/generate.py   # about 2 minutes per model

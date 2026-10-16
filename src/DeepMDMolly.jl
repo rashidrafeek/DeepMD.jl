@@ -6,7 +6,7 @@ deepmd-kit's `.dp` files and usable from AtomsCalculators and Molly.
 """
 module DeepMDMolly
 
-using LinearAlgebra: cross, det, dot, norm
+using LinearAlgebra: BLAS, cross, det, dot, norm
 using Random: AbstractRNG, Xoshiro
 using StaticArrays: SMatrix, SVector
 using Unitful: @u_str, ustrip

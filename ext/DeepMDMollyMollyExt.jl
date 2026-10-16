@@ -65,12 +65,15 @@ end
 
 Add the model's forces to `fs` and, when Molly asks for it, its virial to `buffers.virial`.
 Molly's neighbor list is not used: DeePMD needs all periodic images within the cutoff,
-which the potential finds itself.
+which the potential finds itself. The energy is kept for `potential_energy` calls on the
+same structure in the same Molly step (`step_n` ≥ 1).
 """
 function AtomsCalculators.forces!(fs::AbstractVector, sys::System{3, AT, T}, pot::DeepPotential;
-                                  needs_vir::Bool=false, buffers=nothing, kwargs...) where {AT, T}
-    x, cell, types = molly_structure(sys, pot)
-    r = evaluate(pot, x, cell, types)
+                                  needs_vir::Bool=false, buffers=nothing, step_n::Integer=0,
+                                  kwargs...) where {AT, T}
+    structure = molly_structure(sys, pot)
+    r = evaluate(pot, structure...)
+    DeepMDMolly.remember_step_energy!(pot, step_n, structure, r.energy)
     F = [SVector{3, T}(r.forces[1, i], r.forces[2, i], r.forces[3, i]) for i in axes(r.forces, 2)]
     inc = force_to_units.(F, Ref(sys.force_units))
     if AT <: Array
@@ -86,10 +89,13 @@ function AtomsCalculators.forces!(fs::AbstractVector, sys::System{3, AT, T}, pot
     return fs
 end
 
+# Within a Molly step, the energy from that step's force evaluation is reused.
 function AtomsCalculators.potential_energy(sys::System{3, AT, T}, pot::DeepPotential;
-                                           kwargs...) where {AT, T}
-    x, cell, types = molly_structure(sys, pot)
-    return energy_to_units(T(evaluate(pot, x, cell, types; forces=false).energy), sys.energy_units)
+                                           step_n::Integer=0, kwargs...) where {AT, T}
+    structure = molly_structure(sys, pot)
+    e = DeepMDMolly.step_energy(pot, step_n, structure)
+    e === nothing && (e = evaluate(pot, structure...; forces=false).energy)
+    return energy_to_units(T(e), sys.energy_units)
 end
 
 end

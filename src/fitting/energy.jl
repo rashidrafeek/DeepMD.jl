@@ -7,12 +7,17 @@
 Maps each atom's descriptor to its energy with one fitting network per atom type, or a
 single shared network when `mixed_types`, then adds the per-type `bias_atom_e`.
 
+For the types with `vacuum[t]`, the network's output for a zero descriptor is subtracted,
+as deepmd-kit does for models trained with `atom_ener` (its `remove_vaccum_contribution`):
+for the types given an energy there, or for all types with `mixed_types`.
+
 Parameters: `nets`, one entry per network. State: `bias_atom_e` (one value per type).
 """
 struct EnergyFitting{N <: AbstractVector} <: LuxCore.AbstractLuxLayer
     dim_descrpt::Int
     mixed_types::Bool
     ntypes::Int
+    vacuum::Vector{Bool}
     nets::N
 end
 
@@ -36,9 +41,15 @@ fitting_blocks(f::EnergyFitting, ctx) =
     f.mixed_types ? [(1, 1:size(ctx.mask, 2))] :
     [(t, ctx.ranges[t]) for t in 1:f.ntypes if !isempty(ctx.ranges[t])]
 
+# Whether network k's output for a zero descriptor is subtracted. That output does not
+# depend on the descriptor, so forces are unchanged.
+removes_vacuum(f::EnergyFitting, k) = f.mixed_types ? any(f.vacuum) : f.vacuum[k]
+
 function fitting_forward(f::EnergyFitting, desc, ctx, nets_ps)
     blocks = map(fitting_blocks(f, ctx)) do (t, atoms)
-        vec(first(f.nets[t](desc[:, atoms], nets_ps[t], NamedTuple())))
+        e = vec(first(f.nets[t](desc[:, atoms], nets_ps[t], NamedTuple())))
+        removes_vacuum(f, t) || return e
+        return e .- only(first(f.nets[t](zero(desc[:, 1:1]), nets_ps[t], NamedTuple())))
     end
     return reduce(vcat, blocks)
 end
@@ -51,15 +62,26 @@ function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc:
     saved = map(fitting_blocks(f, ctx)) do (t, atoms)
         y, back = net_with_pullback(f.nets[t], desc[:, atoms], nets_ps[t])
         e[atoms] .= vec(y)
-        (; t, atoms, back)
+        back0 = nothing
+        if removes_vacuum(f, t)
+            y0, back0 = net_with_pullback(f.nets[t], zeros(T, size(desc, 1), 1), nets_ps[t])
+            e[atoms] .-= only(y0)
+        end
+        (; t, atoms, back, back0)
     end
     function fitting_pullback(Δ)
         Δe = ChainRulesCore.unthunk(Δ)
         Δdesc = zeros(T, size(desc))
         Δnets = Any[ChainRulesCore.ZeroTangent() for _ in nets_ps]
-        for (; t, atoms, back) in saved
+        for (; t, atoms, back, back0) in saved
             Δx, Δnets[t] = back(reshape(Δe[atoms], 1, :))
             Δdesc[:, atoms] .= Δx
+            if back0 !== nothing
+                # Each layer's parameter tangent is a NamedTuple of arrays.
+                Δp, Δp0 = Δnets[t], last(back0(fill(-sum(view(Δe, atoms)), 1, 1)))
+                Δnets[t] = ChainRulesCore.@thunk map((a, b) -> map(+, a, b),
+                                                     ChainRulesCore.unthunk(Δp), ChainRulesCore.unthunk(Δp0))
+            end
         end
         Δnets_all = ChainRulesCore.@thunk [ChainRulesCore.unthunk(Δnets[k]) for k in eachindex(Δnets)]
         no = ChainRulesCore.NoTangent()
@@ -82,6 +104,14 @@ function build_energy_fitting(data::AbstractDict, ntypes::Integer, ::Type{T}) wh
     length(nets) == (mixed ? 1 : ntypes) ||
         throw(ArgumentError("unexpected number of fitting networks: $(length(nets))"))
     bias = data["@variables"]["bias_atom_e"]    # stored (ntypes, 1), read as (1, ntypes)
-    f = EnergyFitting(Int(data["dim_descrpt"]), mixed, Int(ntypes), nets)
+    # deepmd-kit removes the vacuum contribution when any type has an atom_ener, for the
+    # types that have one (or that the list does not reach), or for all with mixed types.
+    atom_ener = something(get(data, "atom_ener", nothing), [])
+    vacuum = if all(isnothing, atom_ener)
+        fill(false, ntypes)
+    else
+        [mixed || t > length(atom_ener) || atom_ener[t] !== nothing for t in 1:ntypes]
+    end
+    f = EnergyFitting(Int(data["dim_descrpt"]), mixed, Int(ntypes), vacuum, nets)
     return f, (; nets=ps), (; bias_atom_e=Vector{T}(vec(bias)))
 end

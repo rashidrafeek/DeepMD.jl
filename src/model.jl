@@ -85,17 +85,47 @@ function chunked_energies(m::EnergyModel, D::Array{T, 3}, ctx, ps, st;
                           gradient::Bool=true) where {T <: CPUFloat}
     e = Vector{T}(undef, size(D, 3))
     G = gradient ? similar(D) : nothing
-    Threads.@threads :dynamic for atoms in atom_chunks(m, ctx)
-        Dc, cctx = D[:, :, atoms], chunk_context(ctx, atoms)
-        if gradient
-            ec, back = model_pullback(m, Dc, cctx, ps, st)
-            G[:, :, atoms] .= back(ones(T, length(atoms)))
-        else
-            ec = atomic_energies(m, Dc, cctx, ps, st)
+    with_one_blas_thread() do
+        Threads.@threads :dynamic for atoms in atom_chunks(m, ctx)
+            Dc, cctx = D[:, :, atoms], chunk_context(ctx, atoms)
+            if gradient
+                ec, back = model_pullback(m, Dc, cctx, ps, st)
+                G[:, :, atoms] .= back(ones(T, length(atoms)))
+            else
+                ec = atomic_energies(m, Dc, cctx, ps, st)
+            end
+            e[atoms] .= ec
         end
-        e[atoms] .= ec
     end
     return e, G
+end
+
+# With several threads, NNlib's batched_mul sets BLAS to one thread while it runs and then
+# restores the count it found. Chunks running it concurrently would change the count under
+# each other, which changes results in the last bit and can leave BLAS on one thread for
+# good. So the chunks run with BLAS on one thread throughout, and the user's setting is
+# restored when the last of any concurrent evaluations finishes.
+const BLAS_LOCK = ReentrantLock()
+const BLAS_USERS = Ref(0)
+const BLAS_THREADS = Ref(1)
+
+function with_one_blas_thread(f)
+    Threads.nthreads() > 1 || return f()
+    lock(BLAS_LOCK) do
+        if BLAS_USERS[] == 0
+            BLAS_THREADS[] = BLAS.get_num_threads()
+            BLAS.set_num_threads(1)
+        end
+        BLAS_USERS[] += 1
+    end
+    try
+        return f()
+    finally
+        lock(BLAS_LOCK) do
+            BLAS_USERS[] -= 1
+            BLAS_USERS[] == 0 && BLAS.set_num_threads(BLAS_THREADS[])
+        end
+    end
 end
 
 const DESCRIPTOR_BUILDERS = Dict{String, Function}(
@@ -105,12 +135,12 @@ const DESCRIPTOR_BUILDERS = Dict{String, Function}(
     "se_atten_v2" => build_dpa1,
 )
 
-function build_descriptor(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
+function build_descriptor(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
     kind = data["type"]
     haskey(DESCRIPTOR_BUILDERS, kind) ||
         throw(ArgumentError("descriptor \"$kind\" is not supported yet; supported: " *
                             join(sort!(collect(keys(DESCRIPTOR_BUILDERS))), ", ")))
-    return DESCRIPTOR_BUILDERS[kind](data, ntypes, T)
+    return DESCRIPTOR_BUILDERS[kind](data, ntypes, T; tensorflow)
 end
 
 """
@@ -122,12 +152,15 @@ Returns the [`EnergyModel`](@ref) layer with its parameters and state, converted
 `precision`.
 """
 function load_model(path::AbstractString; precision::Type{T}=Float64) where {T <: AbstractFloat}
-    tree = endswith(lowercase(path), ".pb") ? read_pb(path) : read_dp(path)
+    tensorflow = endswith(lowercase(path), ".pb")
+    tree = tensorflow ? read_pb(path) : read_dp(path)
     haskey(tree, "model") || throw(ArgumentError("$path has no model"))
-    return build_model(tree["model"], T)
+    return build_model(tree["model"], T; tensorflow)
 end
 
-function build_model(data::AbstractDict, ::Type{T}) where {T}
+# `tensorflow`: the tree comes from a TensorFlow graph (read_pb), whose model deepmd-kit
+# evaluates slightly differently from the same model in its other backends.
+function build_model(data::AbstractDict, ::Type{T}; tensorflow::Bool=false) where {T}
     data["@class"] == "Model" || throw(ArgumentError("expected a Model, got \"$(data["@class"])\""))
     data["type"] == "standard" ||
         throw(ArgumentError("model type \"$(data["type"])\" is not supported yet"))
@@ -136,7 +169,7 @@ function build_model(data::AbstractDict, ::Type{T}) where {T}
     end
     type_map = Vector{String}(data["type_map"])
     nt = length(type_map)
-    desc, dps, dst = build_descriptor(data["descriptor"], nt, T)
+    desc, dps, dst = build_descriptor(data["descriptor"], nt, T; tensorflow)
     fit, fps, fst = build_energy_fitting(data["fitting"], nt, T)
     output_dim(desc) == fit.dim_descrpt ||
         throw(ArgumentError("descriptor width $(output_dim(desc)) does not match fitting input $(fit.dim_descrpt)"))
