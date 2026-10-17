@@ -34,8 +34,8 @@ load_variables(node, file, in_variables::Bool) = node
     write_dp(path, tree)
 
 Write a serialized model tree (as returned by [`read_dp`](@ref)) to a `.dp` file: every
-array below an `@variables` key becomes a `variable_NNNN` dataset, referenced by path
-from the `json` attribute.
+array or number below an `@variables` key becomes a `variable_NNNN` dataset, referenced
+by path from the `json` attribute.
 """
 function write_dp(path::AbstractString, tree::AbstractDict)
     HDF5.h5open(path, "w") do file
@@ -54,6 +54,8 @@ store_variables(node::AbstractVector, file, in_variables::Bool, counter) =
 store_variables(node::AbstractArray{<:Number}, file, in_variables::Bool, counter) =
     in_variables ? store_array(node, file, counter) : node
 store_variables(node::AbstractVector{<:Number}, file, in_variables::Bool, counter) =
+    in_variables ? store_array(node, file, counter) : node
+store_variables(node::Number, file, in_variables::Bool, counter) =
     in_variables ? store_array(node, file, counter) : node
 store_variables(node, file, in_variables::Bool, counter) = node
 

@@ -66,6 +66,30 @@ end
     @test !haskey(read_pb(tf_model_path("se_e2_a_tf"))["model"]["descriptor"], "original_sel")
 end
 
+# The paths where two model trees differ.
+function tree_differences(a, b, path="")
+    a isa AbstractDict && b isa AbstractDict &&
+        return mapreduce(k -> haskey(a, k) && haskey(b, k) ? tree_differences(a[k], b[k], "$path/$k") : ["$path/$k"],
+                         vcat, sort!(collect(union(keys(a), keys(b)))); init=String[])
+    a isa AbstractArray{<:Number} && b isa AbstractArray{<:Number} && return a == b ? String[] : [path]
+    a isa AbstractVector && b isa AbstractVector && length(a) == length(b) &&
+        return mapreduce(i -> tree_differences(a[i], b[i], "$path[$i]"), vcat, eachindex(a); init=String[])
+    return isequal(a, b) ? String[] : [path]
+end
+
+# Written with write_dp, read_pb's trees match deepmd-kit's own conversions of the graphs
+# to .dp, so deepmd-kit reads them. Only the first fitting layers' residual flags differ:
+# deepmd-kit sets them, but TensorFlow never adds those layers' input, which with 32
+# inputs and 16 outputs makes no difference here. deepmd-kit uses each layer's own flag.
+@testset "TensorFlow models: deepmd-kit's .dp format, $name" for name in ("se_e2_a_tf", "se_e2_a_tf_one_side")
+    ours = read_dp(write_dp(joinpath(mktempdir(), "$name.dp"), read_pb(tf_model_path(name))))
+    theirs = read_dp(model_path(name))
+    @test tree_differences(ours["model"], theirs["model"], "model") ==
+          ["model/fitting/nets/networks[$t]/layers[1]/resnet" for t in 1:2]
+    @test isempty(tree_differences(ours["model_def_script"], theirs["model_def_script"]))
+    @test ours["@variables"] == theirs["@variables"]
+end
+
 @testset "TensorFlow models: conversion" begin
     (; x, cell, types) = tf_config("lj_frame")
     for name in ("se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_adjusted_sel")

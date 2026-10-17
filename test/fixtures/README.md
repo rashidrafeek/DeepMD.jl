@@ -11,10 +11,11 @@ Running the tests needs no Python. No upstream model data is included.
 - `models/lj_binary.dp` and `lj_reference.h5`: a small model trained on a binary
   Lennard-Jones liquid, for Molly simulations. See `lj/README.md`.
 - `models/se_e2_a_tf*.pb`, `models/se_atten_tf*.pb` and `tf_reference.h5`: TensorFlow
-  frozen models, se_e2_a plain and compressed, and se_atten. See
-  [TensorFlow models](#tensorflow-models).
-- `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary`) and
-  `references.h5`. It needs deepmd-kit >= 3.2 with
+  frozen models, se_e2_a plain and compressed, and se_atten, with deepmd-kit's `.dp`
+  conversions of two of them (`models/se_e2_a_tf.dp`, `models/se_e2_a_tf_one_side.dp`).
+  See [TensorFlow models](#tensorflow-models).
+- `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary` and the
+  TensorFlow conversions) and `references.h5`. It needs deepmd-kit >= 3.2 with
   PyTorch, for example the `dpmolly` micromamba environment:
 
   ```bash
@@ -92,6 +93,10 @@ with time steps.
 | `se_atten_tf_one_side` | same with `type_one_side = true`, without `attn_dotr` and without type embedding biases |
 | `se_e2_a_tf_adjusted_sel` | `se_e2_a_tf` with `set_davg_zero = true`, trained for 20 more steps from the frozen model with sel `[36, 28]` |
 | `se_atten_tf_adjusted_sel` | `se_atten_tf` with `set_davg_zero = true`, trained for 20 more steps from the frozen model with sel 40 |
+
+`models/se_e2_a_tf.dp` and `models/se_e2_a_tf_one_side.dp` are deepmd-kit's own
+conversions of those graphs (`dp convert-backend`). The trees `read_pb` gives, as
+`write_dp` writes them, must match them, so that deepmd-kit can read the files.
 
 The `*_adjusted_sel` models are trained on with `dp train --init-frz-model`, which keeps
 the original sel in the graph (`descrpt_attr/original_sel`); deepmd-kit still divides

@@ -3,8 +3,10 @@
 Trains small se_e2_a models (type_one_side true and false, each also compressed) and
 se_atten models for a few hundred steps on the Lennard-Jones data from ../lj (run
 ../lj/generate_data.py first) and freezes them. Two more are trained on from their frozen
-models with a larger sel, which deepmd-kit records as an adjusted sel. Writes ../models/<name>.pb and adds
-deepmd-kit's outputs to ../tf_reference.h5.
+models with a larger sel, which deepmd-kit records as an adjusted sel. Writes
+../models/<name>.pb and adds deepmd-kit's outputs to ../tf_reference.h5. The uncompressed
+se_e2_a models are also converted to deepmd-kit's .dp format (../models/<name>.dp), which
+read_pb's trees must match.
 
 Models that already exist are kept, and only references missing from tf_reference.h5 are
 added, so committed fixtures do not change; --retrain trains and evaluates everything again.
@@ -82,9 +84,12 @@ MODELS = {
 
 ADJUSTED_STEPS = 20
 
+# Converted to .dp by deepmd-kit (dp convert-backend).
+CONVERTED = ["se_e2_a_tf", "se_e2_a_tf_one_side"]
 
-def model_path(name):
-    return os.path.join(FIXTURES, "models", name + ".pb")
+
+def model_path(name, ext=".pb"):
+    return os.path.join(FIXTURES, "models", name + ext)
 
 
 def run(args, cwd):
@@ -165,6 +170,9 @@ def main():
         if args.retrain or not all(os.path.exists(model_path(n)) for n in written):
             fresh.update(make_model(name, train, compress, new_sel))
         names += written
+    for name in CONVERTED:
+        if name in fresh or not os.path.exists(model_path(name, ".dp")):
+            run(["convert-backend", model_path(name), model_path(name, ".dp")], FIXTURES)
     with h5py.File(os.path.join(FIXTURES, "tf_reference.h5"), "w" if args.retrain else "a") as out:
         for sname, (x, cell, atype) in structures().items():
             if f"configs/{sname}" in out:

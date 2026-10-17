@@ -205,7 +205,12 @@ function read_pb(path::AbstractString)
         throw(ArgumentError("$path has no training script (train_attr/training_script); " *
                             "freeze it with a recent deepmd-kit"))
     script = JSON.parse(constant(g, "train_attr/training_script"); dicttype=Dict{String, Any})
-    return Dict{String, Any}("model" => tf_model_tree(g, script["model"]))
+    tree = Dict{String, Any}("model" => tf_model_tree(g, script["model"]),
+                             "model_def_script" => script["model"])
+    # The closest neighbor distance in the training data, which dp compress uses.
+    hasconstant(g, "train_attr/min_nbor_dist") &&
+        (tree["@variables"] = Dict{String, Any}("min_nbor_dist" => constant(g, "train_attr/min_nbor_dist")))
+    return tree
 end
 
 function tf_model_tree(g::TFGraph, model::AbstractDict)
@@ -230,19 +235,53 @@ function tf_model_tree(g::TFGraph, model::AbstractDict)
     else
         throw(ArgumentError("descriptor \"$kind\" in TensorFlow models is not supported yet; supported: se_e2_a, se_atten"))
     end
+    descriptor["type_map"] = fitting["type_map"] = type_map
     return Dict{String, Any}(
-        "@class" => "Model", "type" => "standard", "type_map" => type_map,
-        "atom_exclude_types" => Any[], "pair_exclude_types" => Any[],
-        "descriptor" => descriptor, "fitting" => fitting,
-        "@variables" => Dict{String, Any}("out_bias" => zeros(1, ntypes, 1)))
+        "@class" => "Model", "type" => "standard", "@version" => 2, "type_map" => type_map,
+        "atom_exclude_types" => Any[], "pair_exclude_types" => Any[], "rcond" => nothing,
+        "preset_out_bias" => nothing, "descriptor" => descriptor, "fitting" => fitting,
+        "@variables" => Dict{String, Any}("out_bias" => zeros(1, ntypes, 1), "out_std" => ones(1, ntypes, 1)))
 end
 
+# The trees below carry the metadata of deepmd-kit's own serialization, which its
+# deserializers require, so that deepmd-kit reads them as written by write_dp.
+
+precision_name(::Type{Float64}) = "float64"
+precision_name(::Type{Float32}) = "float32"
+
+# A layer with weight w (out × in), bias b and time step idt (both optional). With
+# `resnet`, it adds its input when the widths match (or twice the input when its output is
+# twice as wide).
 function tf_layer_tree(w, b, idt, activation, resnet)
     vars = Dict{String, Any}("w" => w, "b" => b === nothing ? nothing : vec(b),
                              "idt" => idt === nothing ? nothing : vec(idt))
-    return Dict{String, Any}("@class" => "Layer", "activation_function" => activation,
-                             "resnet" => resnet, "@variables" => vars)
+    return Dict{String, Any}("@class" => "Layer", "@version" => 2, "bias" => b !== nothing,
+                             "use_timestep" => idt !== nothing, "activation_function" => activation,
+                             "resnet" => resnet, "precision" => precision_name(eltype(w)),
+                             "trainable" => true, "@variables" => vars)
 end
+
+out_width(layer) = size(layer["@variables"]["w"], 1)
+tf_network_tree(layers, activation, resnet_dt) = Dict{String, Any}(
+    "in_dim" => size(first(layers)["@variables"]["w"], 2), "activation_function" => activation,
+    "resnet_dt" => resnet_dt, "precision" => first(layers)["precision"], "layers" => layers)
+
+tf_embedding_net_tree(layers, activation, resnet_dt) = merge!(
+    tf_network_tree(layers, activation, resnet_dt),
+    Dict{String, Any}("@class" => "EmbeddingNetwork", "@version" => 2,
+                      "neuron" => map(out_width, layers), "bias" => all(l -> l["bias"], layers)))
+
+# The last layer is the linear output layer.
+tf_fitting_net_tree(layers, activation, resnet_dt) = merge!(
+    tf_network_tree(layers, activation, resnet_dt),
+    Dict{String, Any}("@class" => "FittingNetwork", "@version" => 1,
+                      "neuron" => map(out_width, layers[1:(end - 1)]),
+                      "out_dim" => out_width(last(layers)), "bias_out" => true))
+
+# Networks indexed by `ndim` types (none, the neighbor's, or the center's and the neighbor's).
+tf_collection(networks, ndim, ntypes, network_type) = Dict{String, Any}(
+    "@class" => "NetworkCollection", "@version" => 1, "ndim" => ndim, "ntypes" => ntypes,
+    "network_type" => network_type, "networks" => networks)
 
 optional_constant(g::TFGraph, name) = hasconstant(g, name) ? constant(g, name) : nothing
 
@@ -268,13 +307,22 @@ function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer)
         tf_tabulated_networks(g, tables, ntypes, one_side)
     end
     length(networks) == nnets || throw(ArgumentError("expected $nnets embedding networks, found $(length(networks))"))
+    net = first(networks)
+    precision = haskey(net, "layers") ? first(net["layers"])["precision"] :
+                                        precision_name(eltype(net["@variables"]["coefficients"]))
+    rcut, rcut_smth = constant(g, "descrpt_attr/rcut"), get(d, "rcut_smth", 0.5)
     tree = Dict{String, Any}(
-        "type" => "se_e2_a", "rcut" => constant(g, "descrpt_attr/rcut"),
-        "rcut_smth" => get(d, "rcut_smth", 0.5), "sel" => sel,
-        "axis_neuron" => get(d, "axis_neuron", 4), "type_one_side" => one_side,
+        "@class" => "Descriptor", "type" => "se_e2_a", "@version" => 2, "rcut" => rcut,
+        "rcut_smth" => rcut_smth, "sel" => sel, "neuron" => d["neuron"],
+        "axis_neuron" => get(d, "axis_neuron", 4), "resnet_dt" => get(d, "resnet_dt", false),
+        "trainable" => get(d, "trainable", true), "type_one_side" => one_side,
         "env_protection" => 0.0, "exclude_types" => get(d, "exclude_types", Any[]),
-        "spin" => nothing, "env_mat" => Dict{String, Any}(),
-        "embeddings" => Dict{String, Any}("@class" => "NetworkCollection", "networks" => networks),
+        "set_davg_zero" => get(d, "set_davg_zero", false),
+        "activation_function" => get(d, "activation_function", "tanh"), "precision" => precision,
+        "spin" => nothing,
+        "env_mat" => Dict{String, Any}("rcut" => rcut, "rcut_smth" => rcut_smth, "protection" => 0.0,
+                                       "use_exp_switch" => false),
+        "embeddings" => tf_collection(networks, one_side ? 1 : 2, ntypes, "embedding_network"),
         "@variables" => Dict{String, Any}(
             "davg" => reshape(constant(g, "descrpt_attr/t_avg"), 4, nnei, ntypes),
             "dstd" => reshape(constant(g, "descrpt_attr/t_std"), 4, nnei, ntypes)))
@@ -295,7 +343,7 @@ function tf_embedding_networks(g::TFGraph, d::AbstractDict, ntypes::Integer, one
             push!(layers, tf_layer_tree(constant(g, name("matrix")), constant(g, name("bias")),
                                         optional_constant(g, name("idt")), activation, true))
         end
-        return Dict{String, Any}("layers" => layers)
+        return tf_embedding_net_tree(layers, activation, get(d, "resnet_dt", false))
     end
     one_side && return Any[net("filter_type_all", tj) for tj in 0:(ntypes - 1)]
     return Any[net("filter_type_$ti", tj) for tj in 0:(ntypes - 1) for ti in 0:(ntypes - 1)]
@@ -324,7 +372,7 @@ end
 
 # An embedding network in `scope`, with variables matrix_l, bias_l and idt_l for layers
 # l = 1, 2, ... (bias and idt optional).
-function tf_scope_net(g::TFGraph, scope::AbstractString, activation)
+function tf_scope_net(g::TFGraph, scope::AbstractString, activation, resnet_dt::Bool)
     layers = Any[]
     while hasconstant(g, "$scope/matrix_$(length(layers) + 1)")
         name(var) = "$scope/$(var)_$(length(layers) + 1)"
@@ -332,7 +380,7 @@ function tf_scope_net(g::TFGraph, scope::AbstractString, activation)
                                     optional_constant(g, name("idt")), activation, true))
     end
     isempty(layers) && throw(ArgumentError("network variables $scope/matrix_1 not found"))
-    return Dict{String, Any}("layers" => layers)
+    return tf_embedding_net_tree(layers, activation, resnet_dt)
 end
 
 # se_atten (DPA-1) as deepmd-kit's TensorFlow backend builds it, in concat mode: the type
@@ -356,10 +404,10 @@ function tf_se_atten_tree(g::TFGraph, d::AbstractDict, te::AbstractDict, ntypes:
     sel = Vector{Int}(vec(constant(g, "descrpt_attr/sel")))
     nnei = sum(sel)
     activation = get(d, "activation_function", "tanh")
-    embedding = tf_scope_net(g, "filter_type_all", activation)
+    embedding = tf_scope_net(g, "filter_type_all", activation, get(d, "resnet_dt", false))
     length(embedding["layers"]) == length(d["neuron"]) ||
         throw(ArgumentError("expected $(length(d["neuron"])) embedding layers, found $(length(embedding["layers"]))"))
-    tebd = tf_scope_net(g, "type_embed_net", get(te, "activation_function", "tanh"))
+    tebd = tf_scope_net(g, "type_embed_net", get(te, "activation_function", "tanh"), get(te, "resnet_dt", false))
     eps = something(get(d, "ln_eps", nothing), 1e-3)   # TensorFlow's default
     linear(w, b) = tf_layer_tree(w, b, nothing, "none", false)
     attention = map(0:(get(d, "attn_layer", 2) - 1)) do i
@@ -387,7 +435,7 @@ function tf_se_atten_tree(g::TFGraph, d::AbstractDict, te::AbstractDict, ntypes:
         "env_protection" => get(d, "env_protection", 0.0), "exclude_types" => Any[],
         "spin" => nothing, "env_mat" => Dict{String, Any}(),
         "type_embedding" => Dict{String, Any}("embedding" => tebd),
-        "embeddings" => Dict{String, Any}("@class" => "NetworkCollection", "networks" => Any[embedding]),
+        "embeddings" => tf_collection(Any[embedding], 0, ntypes, "embedding_network"),
         "attention_layers" => Dict{String, Any}("attention_layers" => attention),
         "@variables" => Dict{String, Any}(
             "davg" => reshape(constant(g, "descrpt_attr/t_avg"), 4, nnei, ntypes),
@@ -397,7 +445,9 @@ end
 
 # Fitting network t: layer_k_type_t/{matrix, bias, idt} for k = 0, 1, ... and
 # final_layer_type_t, or with `mixed` one network, layer_k and final_layer. Hidden layers
-# after the first add their input when the widths match. The per-type energy bias
+# after the first add their input when the widths match. (deepmd-kit's own conversion to
+# .dp marks the first layer too, though TensorFlow never adds its input; deepmd-kit follows
+# each layer's flag.) The per-type energy bias
 # t_bias_atom_e is added after the final layer; graphs without it get zero.
 function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mixed::Bool)
     get(f, "type", "ener") == "ener" ||
@@ -416,6 +466,7 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
     # The input width, checked against the descriptor's when the model is built.
     dim_descrpt = size(constant(g, first_layer), 2)
     widths = [dim_descrpt; Vector{Int}(f["neuron"])]
+    resnet_dt = get(f, "resnet_dt", true)
     function net(t)
         layers = Any[]
         for k in 0:(length(widths) - 2)
@@ -428,14 +479,25 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
         end
         push!(layers, tf_layer_tree(constant(g, "final_layer$(suffix(t))/matrix"),
                                     constant(g, "final_layer$(suffix(t))/bias"), nothing, "none", false))
-        return Dict{String, Any}("layers" => layers)
+        return tf_fitting_net_tree(layers, activation, resnet_dt)
     end
     bias = hasconstant(g, "fitting_attr/t_bias_atom_e") ? vec(constant(g, "fitting_attr/t_bias_atom_e")) :
                                                           zeros(ntypes)
     networks = mixed ? Any[net(0)] : Any[net(t) for t in 0:(ntypes - 1)]
+    trainable = get(f, "trainable", true)
     return Dict{String, Any}(
-        "type" => "ener", "dim_descrpt" => dim_descrpt, "mixed_types" => mixed,
-        "numb_fparam" => 0, "numb_aparam" => 0, "exclude_types" => Any[],
-        "nets" => Dict{String, Any}("@class" => "NetworkCollection", "networks" => networks),
-        "@variables" => Dict{String, Any}("bias_atom_e" => reshape(bias, 1, ntypes)))
+        "@class" => "Fitting", "type" => "ener", "@version" => 4, "var_name" => "energy",
+        "ntypes" => ntypes, "dim_descrpt" => dim_descrpt, "mixed_types" => mixed, "dim_out" => 1,
+        "neuron" => f["neuron"], "resnet_dt" => resnet_dt, "numb_fparam" => 0, "numb_aparam" => 0,
+        "dim_case_embd" => 0, "default_fparam" => nothing, "rcond" => get(f, "rcond", nothing),
+        "tot_ener_zero" => false,
+        "trainable" => trainable isa Bool ? fill(trainable, length(widths)) : trainable,
+        "atom_ener" => something(get(f, "atom_ener", nothing), Any[]), "activation_function" => activation,
+        "precision" => first(first(networks)["layers"])["precision"], "layer_name" => nothing,
+        "use_aparam_as_mask" => false, "spin" => nothing, "exclude_types" => Any[],
+        "nets" => tf_collection(networks, mixed ? 0 : 1, ntypes, "fitting_network"),
+        "@variables" => Dict{String, Any}(
+            "bias_atom_e" => reshape(bias, 1, ntypes), "fparam_avg" => nothing,
+            "fparam_inv_std" => nothing, "aparam_avg" => nothing, "aparam_inv_std" => nothing,
+            "case_embd" => nothing))
 end
