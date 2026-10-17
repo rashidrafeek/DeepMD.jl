@@ -5,9 +5,11 @@
     DescrptSeA
 
 The se_e2_a descriptor. For each atom, the normalized environment matrix `R`
-(4 × nnei) and the embedding `G` of its first row (ng × nnei) give
-`T = G Rᵀ / nnei` (ng × 4) and the descriptor `T[1:axis_neuron, :] Tᵀ`, flattened
-with `axis_neuron` varying fastest, the layout deepmd-kit uses.
+(4 × nnei, with `nnei = sum(sel)`) and the embedding `G` of its first row (ng × nnei) give
+`T = G Rᵀ / original_nnei` (ng × 4) and the descriptor `T[1:axis_neuron, :] Tᵀ`,
+flattened with `axis_neuron` varying fastest, the layout deepmd-kit uses.
+`original_nnei` is `nnei`, except in TensorFlow models whose `sel` was changed after
+training: deepmd-kit then still divides by the original `sum(sel)`.
 
 With `type_one_side`, neighbor type `t` uses embedding network `t`; otherwise center type
 `ti` and neighbor type `tj` use network `ti + (tj - 1) * ntypes`. With
@@ -21,6 +23,7 @@ struct DescrptSeA{E <: AbstractVector} <: LuxCore.AbstractLuxLayer
     rcut::Float64
     rcut_smth::Float64
     sel::Vector{Int}
+    original_nnei::Int
     axis_neuron::Int
     type_one_side::Bool
     protection::Float64
@@ -54,10 +57,11 @@ function se_a_blocks(d::DescrptSeA, ctx)
 end
 
 # Σ over neighbors of G ⊗ R for one block: R is 4 × nslot × natoms, the result ng × 4 × natoms.
+# A type with sel 0 has no slots, so ng is not inferred from the network's empty output.
 function embed_contract(net, ps, R::AbstractArray{T, 3}) where {T}
     nslot, nat = size(R, 2), size(R, 3)
     s = reshape(R[1:1, :, :], 1, nslot * nat)
-    g = reshape(first(net(s, ps, NamedTuple())), :, nslot, nat)
+    g = reshape(first(net(s, ps, NamedTuple())), out_dims(net), nslot, nat)
     return batched_mul(g, batched_transpose(R))
 end
 
@@ -76,7 +80,6 @@ end
 
 # Generic array code, differentiable by any backend; davg and dstd are per atom here.
 function se_a_forward(d::DescrptSeA, D, ctx, eps, davg, dstd)
-    nnei = sum(d.sel)
     R = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
     if d.type_one_side
         gr = embed_contract(d.embeddings[1], eps[1], R[:, section(d, 1), :])
@@ -95,7 +98,7 @@ function se_a_forward(d::DescrptSeA, D, ctx, eps, davg, dstd)
         end
         gr = reduce((a, b) -> cat(a, b; dims=3), blocks)
     end
-    gr = gr ./ nnei
+    gr = gr ./ d.original_nnei
     out = batched_mul(gr[1:d.axis_neuron, :, :], batched_transpose(gr))   # axis × ng × natoms
     return reshape(out, :, size(out, 3))
 end
@@ -117,7 +120,7 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
         view(Tm, :, :, atoms) .+= batched_mul(g3, batched_transpose(Rb))
         (; net, slots, atoms, Rb, g3, back)
     end
-    Tm ./= nnei
+    Tm ./= d.original_nnei
     T1 = Tm[1:axis, :, :]
     desc = reshape(batched_mul(T1, batched_transpose(Tm)), axis * ng, nat)
 
@@ -126,7 +129,7 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
         # desc = T1 Tᵀ: ΔT = Δoutᵀ T1, plus Δout T on the first axis rows.
         ΔT = batched_mul(batched_transpose(Δout), T1)
         view(ΔT, 1:axis, :, :) .+= batched_mul(Δout, Tm)
-        ΔT ./= nnei
+        ΔT ./= d.original_nnei
         ΔRn = zeros(T, 4, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
         for (; net, slots, atoms, Rb, g3, back) in saved
@@ -145,6 +148,10 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
     return desc, se_a_pullback
 end
 
+# The neighbor count that T is divided by. read_pb records `original_sel` for TensorFlow
+# models whose sel was changed after training; other models have no such key.
+original_nnei(data::AbstractDict, sel) = sum(something(get(data, "original_sel", nothing), sel))
+
 # `tensorflow`: the model comes from a TensorFlow graph, so neighbors are selected as there.
 function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
     isempty(data["exclude_types"]) ||
@@ -156,7 +163,8 @@ function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflo
     expected = data["type_one_side"] ? ntypes : ntypes^2
     length(nets) == expected ||
         throw(ArgumentError("expected $expected embedding networks, found $(length(nets))"))
-    d = DescrptSeA(Float64(data["rcut"]), Float64(data["rcut_smth"]), Vector{Int}(data["sel"]),
+    sel = Vector{Int}(data["sel"])
+    d = DescrptSeA(Float64(data["rcut"]), Float64(data["rcut_smth"]), sel, original_nnei(data, sel),
                    Int(data["axis_neuron"]), Bool(data["type_one_side"]),
                    Float64(data["env_protection"]), Int(ntypes), tensorflow, nets)
     vars = data["@variables"]

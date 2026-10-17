@@ -2,7 +2,8 @@
 
 Trains small se_e2_a models (type_one_side true and false, each also compressed) and
 se_atten models for a few hundred steps on the Lennard-Jones data from ../lj (run
-../lj/generate_data.py first) and freezes them. Writes ../models/<name>.pb and adds
+../lj/generate_data.py first) and freezes them. Two more are trained on from their frozen
+models with a larger sel, which deepmd-kit records as an adjusted sel. Writes ../models/<name>.pb and adds
 deepmd-kit's outputs to ../tf_reference.h5.
 
 Models that already exist are kept, and only references missing from tf_reference.h5 are
@@ -63,16 +64,23 @@ def train_input(descriptor, type_embedding=None):
     }
 
 
-# name: (training input, whether to compress it as well)
+# name: (training input, whether to compress it as well, sel to train on with or None)
 MODELS = {
-    "se_e2_a_tf": (train_input(se_e2_a(False)), True),
-    "se_e2_a_tf_one_side": (train_input(se_e2_a(True)), True),
+    "se_e2_a_tf": (train_input(se_e2_a(False)), True, None),
+    "se_e2_a_tf_one_side": (train_input(se_e2_a(True)), True, None),
     # A two-layer type embedding, with and without biases.
     "se_atten_tf": (train_input(se_atten(False, True),
-                                {"neuron": [2, 4], "use_tebd_bias": True, "seed": 1}), False),
+                                {"neuron": [2, 4], "use_tebd_bias": True, "seed": 1}), False, None),
     "se_atten_tf_one_side": (train_input(se_atten(True, False),
-                                         {"neuron": [2, 4], "use_tebd_bias": False, "seed": 1}), False),
+                                         {"neuron": [2, 4], "use_tebd_bias": False, "seed": 1}), False, None),
+    # Trained on with a larger sel from the frozen model (dp train --init-frz-model), which
+    # needs set_davg_zero. deepmd-kit keeps dividing by the original number of slots.
+    "se_e2_a_tf_adjusted_sel": (train_input({**se_e2_a(False), "set_davg_zero": True}), False, [36, 28]),
+    "se_atten_tf_adjusted_sel": (train_input({**se_atten(False, True), "set_davg_zero": True},
+                                             {"neuron": [2, 4], "use_tebd_bias": True, "seed": 1}), False, 40),
 }
+
+ADJUSTED_STEPS = 20
 
 
 def model_path(name):
@@ -84,7 +92,7 @@ def run(args, cwd):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def make_model(name, train, compress):
+def make_model(name, train, compress, new_sel):
     """Train, freeze and maybe compress a model; returns the names of the files written."""
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copytree(os.path.join(DATA, "train"), os.path.join(tmp, "train"))
@@ -92,6 +100,16 @@ def make_model(name, train, compress):
             json.dump(train, f)
         run(["train", "input.json"], tmp)
         run(["freeze", "-o", "frozen.pb"], tmp)
+        if new_sel is not None:
+            adjusted = json.loads(json.dumps(train))
+            adjusted["model"]["descriptor"]["sel"] = new_sel
+            adjusted["training"].update(numb_steps=ADJUSTED_STEPS, disp_freq=ADJUSTED_STEPS,
+                                        save_freq=ADJUSTED_STEPS)
+            with open(os.path.join(tmp, "adjusted.json"), "w") as f:
+                json.dump(adjusted, f)
+            os.rename(os.path.join(tmp, "frozen.pb"), os.path.join(tmp, "original.pb"))
+            run(["train", "adjusted.json", "--init-frz-model", "original.pb"], tmp)
+            run(["freeze", "-o", "frozen.pb"], tmp)
         shutil.copy(os.path.join(tmp, "frozen.pb"), model_path(name))
         if not compress:
             return [name]
@@ -142,10 +160,10 @@ def main():
     from deepmd.infer import DeepPot
 
     names, fresh = [], set()
-    for name, (train, compress) in MODELS.items():
+    for name, (train, compress, new_sel) in MODELS.items():
         written = [name] + ([name + "_compressed"] if compress else [])
         if args.retrain or not all(os.path.exists(model_path(n)) for n in written):
-            fresh.update(make_model(name, train, compress))
+            fresh.update(make_model(name, train, compress, new_sel))
         names += written
     with h5py.File(os.path.join(FIXTURES, "tf_reference.h5"), "w" if args.retrain else "a") as out:
         for sname, (x, cell, atype) in structures().items():

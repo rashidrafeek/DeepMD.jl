@@ -55,7 +55,10 @@ The Molly interface loads with `using Molly`.
   file that deepmd-kit can use too. (deepmd-kit's own `dp convert-backend` drops a
   compressed model's tables, leaving a `.dp` without embedding networks.) A TensorFlow
   `se_atten` model's tree describes TensorFlow's version of the descriptor, which only
-  DeepMDMolly reads.
+  DeepMDMolly reads. Models whose `sel` was changed after training (`dp train
+  --init-frz-model` with another `sel`) are read too; as in deepmd-kit, their descriptor
+  is still divided by the original number of neighbor slots, which deepmd-kit's other
+  backends cannot represent.
 
   deepmd-kit's backends select neighbors differently when an atom has more neighbors of
   one type than `sel` allows. TensorFlow then still fills the other types' slots with

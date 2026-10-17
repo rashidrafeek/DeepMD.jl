@@ -90,6 +90,15 @@ function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc:
     return e, fitting_pullback
 end
 
+# With tot_ener_zero, deepmd-kit's TensorFlow fitting subtracts the mean atomic energy, so
+# the total energy and the forces vanish. Its other backends do not implement it, but keep
+# the flag in .dp files converted from TensorFlow models.
+function reject_tot_ener_zero(data::AbstractDict)
+    something(get(data, "tot_ener_zero", false), false) &&
+        throw(ArgumentError("energy fitting with tot_ener_zero is not supported"))
+    return nothing
+end
+
 function build_energy_fitting(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
     data["type"] == "ener" ||
         throw(ArgumentError("unsupported fitting type \"$(data["type"])\"; only \"ener\" is supported"))
@@ -99,6 +108,7 @@ function build_energy_fitting(data::AbstractDict, ntypes::Integer, ::Type{T}) wh
     isempty(data["exclude_types"]) ||
         throw(ArgumentError("fitting with exclude_types is not supported yet"))
     get(data, "dim_out", 1) == 1 || throw(ArgumentError("energy fitting must have dim_out = 1"))
+    reject_tot_ener_zero(data)
     nets, ps = build_collection(data["nets"], T)
     mixed = Bool(data["mixed_types"])
     length(nets) == (mixed ? 1 : ntypes) ||

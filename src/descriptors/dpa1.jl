@@ -42,9 +42,10 @@ normalized environment matrix `R` and the type embeddings of the neighbor and, u
 - strip mode (se_atten_v2): `G = g(s) .* (1 .+ h)`, with `h` a second network on the type
   embeddings, scaled by the switch function when `smooth`.
 
-The attention layers then update `G`, and as in se_e2_a, `T = G Rᵀ / nnei` gives the
-descriptor `T[1:axis_neuron, :] Tᵀ`, followed by the atom's own type embedding when
-`concat_output_tebd`.
+The attention layers then update `G`, and as in se_e2_a, `T = G Rᵀ / original_nnei` gives
+the descriptor `T[1:axis_neuron, :] Tᵀ`, followed by the atom's own type embedding when
+`concat_output_tebd`. `original_nnei` is `nnei`, except in TensorFlow models whose `sel`
+was changed after training.
 
 Empty neighbor slots take part as in deepmd-kit: their `R` rows are `-davg ./ dstd`, and
 they carry the type of the structure's first atom (`ctx.neighbor_types`), or with
@@ -60,6 +61,7 @@ struct DescrptDPA1{TE <: DPNet, E <: DPNet, S <: Union{Nothing, DPNet}, A <: Gat
     rcut::Float64
     rcut_smth::Float64
     nnei::Int
+    original_nnei::Int
     axis_neuron::Int
     ntypes::Int
     concat::Bool
@@ -202,7 +204,7 @@ end
 
 # Generic array code, differentiable by any backend; davg and dstd are per atom here.
 function dpa1_forward(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, dstd) where {T}
-    nnei, nat = size(D, 2), size(D, 3)
+    nat = size(D, 3)
     R = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
     sw = switch_weights(D, ctx.mask, d.rcut_smth, d.rcut)
     tebd = type_embeddings(d, ps, T)
@@ -213,7 +215,7 @@ function dpa1_forward(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, dst
             G = attention_layer(a, G, ctx.mask, dirs, sw, p)
         end
     end
-    gr = batched_mul(G, batched_transpose(R)) ./ nnei      # ng × 4 × natoms
+    gr = batched_mul(G, batched_transpose(R)) ./ d.original_nnei      # ng × 4 × natoms
     desc = reshape(batched_mul(gr[1:d.axis_neuron, :, :], batched_transpose(gr)), :, nat)
     d.concat_output_tebd || return desc
     return vcat(desc, tebd[:, ctx.types])
@@ -238,7 +240,7 @@ function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) wher
         G, back = attention_pullback(a, G, ctx.mask, dirs, sw, p)
         push!(attention_backs, back)
     end
-    gr = batched_mul(G, batched_transpose(R)) ./ nnei
+    gr = batched_mul(G, batched_transpose(R)) ./ d.original_nnei
     gr1 = gr[1:axis, :, :]
     desc = reshape(batched_mul(gr1, batched_transpose(gr)), axis * ng, nat)
     d.concat_output_tebd && (desc = vcat(desc, tebd[:, ctx.types]))
@@ -246,10 +248,10 @@ function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) wher
     function dpa1_back(Δ)
         # The type embedding part of the descriptor does not depend on D.
         Δout = reshape(ChainRulesCore.unthunk(Δ)[1:(axis * ng), :], axis, ng, nat)
-        # desc = gr1 grᵀ and gr = G Rᵀ / nnei, as in se_e2_a.
+        # desc = gr1 grᵀ and gr = G Rᵀ / original_nnei, as in se_e2_a.
         Δgr = batched_mul(batched_transpose(Δout), gr1)
         view(Δgr, 1:axis, :, :) .+= batched_mul(Δout, gr)
-        Δgr ./= nnei
+        Δgr ./= d.original_nnei
         ΔG = batched_mul(Δgr, R)
         ΔR = batched_mul(batched_transpose(Δgr), G)
         Δsw, Δdirs = zeros(T, nnei, nat), zeros(T, 3, nnei, nat)
@@ -463,7 +465,7 @@ function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     sel = Vector{Int}(data["sel"])
     length(sel) == 1 || throw(ArgumentError("$kind expects a single sel value, got $sel"))
     d = DescrptDPA1(Float64(data["rcut"]), Float64(data["rcut_smth"]), only(sel),
-                    Int(data["axis_neuron"]), Int(ntypes), mode == "concat",
+                    original_nnei(data, sel), Int(data["axis_neuron"]), Int(ntypes), mode == "concat",
                     Bool(data["type_one_side"]), Bool(get(data, "smooth_type_embedding", kind == "se_atten_v2")),
                     Bool(data["concat_output_tebd"]), Float64(data["env_protection"]),
                     tf, tf ? 1e-12 : 1e-24, tebd_net, net, strip, attention)

@@ -23,6 +23,11 @@ end
     for name in UNSUPPORTED_MODELS
         @test_throws ArgumentError load_model(model_path(name))
     end
+    # Only deepmd-kit's TensorFlow backend implements tot_ener_zero, but a .dp file
+    # converted from such a model keeps the flag.
+    tree = read_dp(model_path("se_e2_a"))["model"]
+    tree["fitting"]["tot_ener_zero"] = true
+    @test_throws "tot_ener_zero" DeepMDMolly.build_model(tree, Float64)
 end
 
 @testset "model loading" begin

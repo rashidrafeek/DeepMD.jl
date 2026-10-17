@@ -194,7 +194,10 @@ more neighbors of one type than `sel` allows. A compressed model's tree holds th
 in a form only DeepMDMolly reads.
 So does an se_atten model's: TensorFlow's se_atten differs slightly from deepmd-kit's
 other backends (it gives empty neighbor slots a zero type embedding, and floors squared
-norms at 1e-12 when normalizing), which the tree marks with `"tensorflow" => true`.
+norms at 1e-12 when normalizing), which the tree marks with `"tensorflow" => true`. So
+does the tree of a model whose `sel` was changed after training (`dp train
+--init-frz-model` with another `sel`): it keeps the `original_sel` that deepmd-kit still
+divides the descriptor by.
 """
 function read_pb(path::AbstractString)
     g = TFGraph(path)
@@ -243,6 +246,16 @@ end
 
 optional_constant(g::TFGraph, name) = hasconstant(g, name) ? constant(g, name) : nothing
 
+# deepmd-kit records the sel a model was trained with as original_sel. When sel is changed
+# afterwards (dp train --init-frz-model with another sel), T is still divided by the
+# original number of slots, so the tree keeps original_sel; deepmd-kit's other backends
+# have no such models.
+function tf_original_sel(g::TFGraph, sel)
+    original = optional_constant(g, "descrpt_attr/original_sel")
+    (original === nothing || sum(original) == sum(sel)) && return Dict{String, Any}()
+    return Dict{String, Any}("original_sel" => Vector{Int}(vec(original)))
+end
+
 function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer)
     sel = Vector{Int}(vec(constant(g, "descrpt_attr/sel")))
     nnei = sum(sel)
@@ -255,7 +268,7 @@ function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer)
         tf_tabulated_networks(g, tables, ntypes, one_side)
     end
     length(networks) == nnets || throw(ArgumentError("expected $nnets embedding networks, found $(length(networks))"))
-    return Dict{String, Any}(
+    tree = Dict{String, Any}(
         "type" => "se_e2_a", "rcut" => constant(g, "descrpt_attr/rcut"),
         "rcut_smth" => get(d, "rcut_smth", 0.5), "sel" => sel,
         "axis_neuron" => get(d, "axis_neuron", 4), "type_one_side" => one_side,
@@ -265,6 +278,7 @@ function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer)
         "@variables" => Dict{String, Any}(
             "davg" => reshape(constant(g, "descrpt_attr/t_avg"), 4, nnei, ntypes),
             "dstd" => reshape(constant(g, "descrpt_attr/t_std"), 4, nnei, ntypes)))
+    return merge!(tree, tf_original_sel(g, sel))
 end
 
 # Network (ti, tj) (center type ti, neighbor type tj, 0-based) is in scope
@@ -365,7 +379,7 @@ function tf_se_atten_tree(g::TFGraph, d::AbstractDict, te::AbstractDict, ntypes:
                 "eps" => eps, "@variables" => Dict{String, Any}(
                     "w" => constant(g, norm), "b" => constant(g, replace(norm, r"gamma$" => "beta")))))
     end
-    return Dict{String, Any}(
+    tree = Dict{String, Any}(
         "type" => kind, "tensorflow" => true, "rcut" => constant(g, "descrpt_attr/rcut"),
         "rcut_smth" => get(d, "rcut_smth", 0.5), "sel" => sel,
         "axis_neuron" => get(d, "axis_neuron", 4), "type_one_side" => get(d, "type_one_side", false),
@@ -378,6 +392,7 @@ function tf_se_atten_tree(g::TFGraph, d::AbstractDict, te::AbstractDict, ntypes:
         "@variables" => Dict{String, Any}(
             "davg" => reshape(constant(g, "descrpt_attr/t_avg"), 4, nnei, ntypes),
             "dstd" => reshape(constant(g, "descrpt_attr/t_std"), 4, nnei, ntypes)))
+    return merge!(tree, tf_original_sel(g, sel))
 end
 
 # Fitting network t: layer_k_type_t/{matrix, bias, idt} for k = 0, 1, ... and
@@ -393,6 +408,7 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
     end
     any(!isnothing, something(get(f, "atom_ener", nothing), Any[])) &&
         throw(ArgumentError("TensorFlow models with atom_ener are not supported yet"))
+    reject_tot_ener_zero(f)
     activation = get(f, "activation_function", "tanh")
     suffix(t) = mixed ? "" : "_type_$t"
     first_layer = "layer_0$(suffix(0))/matrix"

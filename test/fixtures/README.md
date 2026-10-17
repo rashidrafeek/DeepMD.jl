@@ -90,6 +90,12 @@ with time steps.
 | `*_compressed` | the same models with tabulated embedding networks |
 | `se_atten_tf` | se_atten, sel 24, 2 attention layers of width 8 with `attn_dotr`, type embedding 2-4 with biases, `set_davg_zero = false` |
 | `se_atten_tf_one_side` | same with `type_one_side = true`, without `attn_dotr` and without type embedding biases |
+| `se_e2_a_tf_adjusted_sel` | `se_e2_a_tf` with `set_davg_zero = true`, trained for 20 more steps from the frozen model with sel `[36, 28]` |
+| `se_atten_tf_adjusted_sel` | `se_atten_tf` with `set_davg_zero = true`, trained for 20 more steps from the frozen model with sel 40 |
+
+The `*_adjusted_sel` models are trained on with `dp train --init-frz-model`, which keeps
+the original sel in the graph (`descrpt_attr/original_sel`); deepmd-kit still divides
+their descriptors by its 48 or 24 slots.
 
 With sel 24, the se_atten models leave neighbor slots empty in `lj_frame` and `cluster`
 and drop the farthest neighbors in `small_triclinic`. Without `set_davg_zero`, the empty

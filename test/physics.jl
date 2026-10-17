@@ -37,6 +37,26 @@ end
     end
 end
 
+# A type with sel 0 has no neighbor slots: the se_e2_a fixtures without C's section.
+@testset "sel 0 for a type: $name" for name in ("se_e2_a", "se_e2_a_two_side")
+    tree = read_dp(model_path(name))["model"]
+    d = tree["descriptor"]
+    kept = 1:sum(d["sel"][1:2])
+    d["sel"] = [d["sel"][1:2]; 0]
+    for k in ("davg", "dstd")
+        d["@variables"][k] = d["@variables"][k][:, kept, :]
+    end
+    model, ps, st = DeepMDMolly.build_model(tree, Float64)
+    (; x, cell, types) = fixture_config("triclinic")
+    @test 3 in types
+    r = evaluate(DeepPotential(model, ps, st), x, cell, types; atomic=true)
+    @test evaluate(DeepPotential(model, ps, st), x, cell, types; forces=false).energy ≈ r.energy rtol = 1e-12
+    @test sum(r.atom_energy) ≈ r.energy rtol = 1e-12
+    rz = evaluate(DeepPotential(model, ps, st; backend=AutoZygote()), x, cell, types)
+    @test rz.forces ≈ r.forces atol = 1e-12
+    @test rz.virial ≈ r.virial atol = 1e-12
+end
+
 @testset "invariances" begin
     pot = DeepPotential(model_path("se_e2_a"); skin=0.0)
     (; x, cell, types) = fixture_config("triclinic")

@@ -5,7 +5,7 @@ using ADTypes: AutoForwardDiff
 
 const TF_REFERENCES = joinpath(FIXTURES, "tf_reference.h5")
 const TF_MODELS = ["se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_one_side", "se_e2_a_tf_one_side_compressed",
-                   "se_atten_tf", "se_atten_tf_one_side"]
+                   "se_atten_tf", "se_atten_tf_one_side", "se_e2_a_tf_adjusted_sel", "se_atten_tf_adjusted_sel"]
 tf_model_path(name) = joinpath(FIXTURES, "models", "$name.pb")
 
 function tf_config(name)
@@ -56,9 +56,19 @@ end
     end
 end
 
+# Trained on from their frozen models with a larger sel, these models are still divided by
+# the original number of neighbor slots.
+@testset "TensorFlow models: adjusted sel" begin
+    se_a = DeepPotential(tf_model_path("se_e2_a_tf_adjusted_sel")).model.descriptor
+    @test (se_a.sel, se_a.original_nnei) == ([36, 28], 48)
+    atten = DeepPotential(tf_model_path("se_atten_tf_adjusted_sel")).model.descriptor
+    @test (atten.nnei, atten.original_nnei) == (40, 24)
+    @test !haskey(read_pb(tf_model_path("se_e2_a_tf"))["model"]["descriptor"], "original_sel")
+end
+
 @testset "TensorFlow models: conversion" begin
     (; x, cell, types) = tf_config("lj_frame")
-    for name in ("se_e2_a_tf", "se_e2_a_tf_compressed")
+    for name in ("se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_adjusted_sel")
         path = write_dp(joinpath(mktempdir(), "$name.dp"), read_pb(tf_model_path(name)))
         converted = DeepPotential(path)
         @test evaluate(converted, x, cell, types).forces ≈ tf_reference(name, "lj_frame").forces atol = 1e-10
@@ -71,6 +81,16 @@ end
     @test compressed.energy ≈ plain.energy rtol = 1e-6
     @test compressed.forces ≈ plain.forces rtol = 1e-3
     @test_throws ArgumentError read_pb(model_path("se_e2_a"))   # an HDF5 file, not a graph
+end
+
+# With tot_ener_zero, deepmd-kit subtracts the mean atomic energy; this is not supported.
+@testset "TensorFlow models: tot_ener_zero" begin
+    g = DeepMDMolly.TFGraph(tf_model_path("se_e2_a_tf"))
+    script = DeepMDMolly.constant(g, "train_attr/training_script")
+    model = DeepMDMolly.JSON.parse(script; dicttype=Dict{String, Any})["model"]
+    @test DeepMDMolly.tf_model_tree(g, model) isa Dict
+    model["fitting_net"]["tot_ener_zero"] = true
+    @test_throws "tot_ener_zero" DeepMDMolly.tf_model_tree(g, model)
 end
 
 # TensorFlow's se_atten gives empty neighbor slots a zero type embedding, so unlike DPA-1
