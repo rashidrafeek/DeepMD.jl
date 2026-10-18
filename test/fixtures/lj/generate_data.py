@@ -7,8 +7,8 @@ forces and virials in deepmd-kit's `deepmd/npy` format under `data/train` and
 
 Units: Å, eV, amu; the time unit is Å sqrt(amu / eV) ≈ 10.18 fs.
 
-Run with any Python that has NumPy, e.g.
-    ~/micromamba/envs/dpmolly/bin/python generate_data.py
+Run with any Python that has NumPy:
+    python generate_data.py
 """
 
 from pathlib import Path

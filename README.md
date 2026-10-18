@@ -172,6 +172,29 @@ DEEPMDMOLLY_TEST_ENZYME=true julia --project=. -e 'using Pkg; Pkg.test()'
 Regenerating the fixtures needs deepmd-kit; see
 [test/fixtures/README.md](test/fixtures/README.md).
 
+## Citing
+
+The models come from deepmd-kit. If you use them, please cite the papers that
+[deepmd-kit's credits](https://deepmd.rtfd.io/credits/) ask for:
+
+- deepmd-kit:
+  - H. Wang, L. Zhang, J. Han and W. E, "DeePMD-kit: A deep learning package for many-body
+    potential energy representation and molecular dynamics", *Comput. Phys. Commun.*
+    **228**, 178–184 (2018), [doi:10.1016/j.cpc.2018.03.016](https://doi.org/10.1016/j.cpc.2018.03.016).
+  - J. Zeng et al., "DeePMD-kit v2: A software package for deep potential models",
+    *J. Chem. Phys.* **159**, 054801 (2023), [doi:10.1063/5.0155600](https://doi.org/10.1063/5.0155600).
+  - J. Zeng et al., "DeePMD-kit v3: A multiple-backend framework for machine learning
+    potentials", *J. Chem. Theory Comput.* **21**, 4375–4385 (2025),
+    [doi:10.1021/acs.jctc.5c00340](https://doi.org/10.1021/acs.jctc.5c00340).
+- `se_e2_a` and DPA-1 (DeepPot-SE): L. Zhang, J. Han, H. Wang, W. A. Saidi, R. Car and
+  W. E, "End-to-end symmetry preserving inter-atomic potential energy model for finite and
+  extended systems", *Advances in Neural Information Processing Systems 31*, 4436–4446
+  (2018), [doi:10.5555/3327345.3327356](https://dl.acm.org/doi/10.5555/3327345.3327356).
+- DPA-1 (`dpa1`, `se_atten`, `se_atten_v2`): D. Zhang, H. Bi, F.-Z. Dai, W. Jiang, X. Liu,
+  L. Zhang and H. Wang, "Pretraining of attention-based deep learning potential model for
+  molecular simulation", *npj Comput. Mater.* **10**, 94 (2024),
+  [doi:10.1038/s41524-024-01278-7](https://doi.org/10.1038/s41524-024-01278-7).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

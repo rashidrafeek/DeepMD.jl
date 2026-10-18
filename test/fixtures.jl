@@ -12,7 +12,9 @@
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
         @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
         # Energy-only and non-atomic paths agree with the full one.
-        @test evaluate(pot, x, cell, types; forces=false).energy ≈ r.energy
+        e_only = evaluate(pot, x, cell, types; forces=false, atomic=true)
+        @test e_only.energy ≈ r.energy
+        @test e_only.atom_energy ≈ r.atom_energy
         plain = evaluate(pot, x, cell, types)
         @test plain.forces == r.forces
         @test plain.virial ≈ r.virial

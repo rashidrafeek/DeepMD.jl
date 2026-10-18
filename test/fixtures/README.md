@@ -15,11 +15,11 @@ Running the tests needs no Python. No upstream model data is included.
   conversions of two of them (`models/se_e2_a_tf.dp`, `models/se_e2_a_tf_one_side.dp`).
   See [TensorFlow models](#tensorflow-models).
 - `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary` and the
-  TensorFlow conversions) and `references.h5`. It needs deepmd-kit >= 3.2 with
-  PyTorch, for example the `dpmolly` micromamba environment:
+  TensorFlow conversions) and `references.h5`. It needs a Python with deepmd-kit >= 3.2
+  and PyTorch:
 
   ```bash
-  ~/micromamba/envs/dpmolly/bin/python generate_fixtures.py
+  python generate_fixtures.py
   ```
 
 ## Models
@@ -118,7 +118,7 @@ outputs under `models/<model>/<structure>`, laid out as in `references.h5`:
 | `crowded` | `lj_frame` compressed to a 10 Å cell, with 10 of the 64 atoms Kr. Atoms have 51 to 61 neighbors, more than the se_e2_a models' 48 slots, and 37 to 44 of the nearest 48 are Ar. TensorFlow fills the 24 Kr slots with the nearest Kr atoms, where deepmd-kit's other backends take only the Kr among the nearest 48; this changes the slots of 51 atoms |
 
 ```bash
-~/micromamba/envs/dpmolly/bin/python tf/generate.py   # about 2 minutes per model
+python tf/generate.py   # about 2 minutes per model
 ```
 
 It trains only models that are missing and adds only missing references, so the committed

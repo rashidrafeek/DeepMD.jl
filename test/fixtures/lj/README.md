@@ -13,14 +13,14 @@ have. The outputs are `../models/lj_binary.dp` and `../lj_reference.h5`.
 - `make_reference.py`: converts the frozen model to `.dp` and evaluates three validation
   frames with the PyTorch model.
 
-To regenerate, using the `dpmolly` environment (deepmd-kit 3.2 with PyTorch):
+To regenerate, with a Python environment that has deepmd-kit 3.2 and PyTorch (`python`
+and `dp` below are that environment's):
 
 ```bash
-PY=~/micromamba/envs/dpmolly/bin
-$PY/python generate_data.py
-$PY/dp --pt train input.json          # about 12 minutes on 4 CPU threads
-$PY/dp --pt freeze -o model.pth
-PATH=$PY:$PATH $PY/python make_reference.py model.pth
+python generate_data.py
+dp --pt train input.json          # about 12 minutes on 4 CPU threads
+dp --pt freeze -o model.pth
+python make_reference.py model.pth
 ```
 
 The model fits its validation data to 2e-4 eV per atom in energy and 4e-3 eV/Å in

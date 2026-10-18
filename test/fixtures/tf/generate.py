@@ -11,8 +11,8 @@ read_pb's trees must match.
 Models that already exist are kept, and only references missing from tf_reference.h5 are
 added, so committed fixtures do not change; --retrain trains and evaluates everything again.
 
-Run with deepmd-kit >= 3.2 and TensorFlow, e.g. the dpmolly micromamba environment:
-    ~/micromamba/envs/dpmolly/bin/python generate.py [--retrain]
+Run with a Python that has deepmd-kit >= 3.2 and TensorFlow:
+    python generate.py [--retrain]
 """
 
 import argparse

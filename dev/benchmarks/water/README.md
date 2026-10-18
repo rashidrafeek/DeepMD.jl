@@ -58,7 +58,7 @@ DeepMDMolly's results match deepmd-kit's: |ΔE| ≤ 3e-10 eV, |ΔF| ≤ 6e-13 eV
 ## Running
 
 ```bash
-~/micromamba/envs/dpmolly/bin/python run.py
+python run.py
 ```
 
 `run.py` needs a Python with deepmd-kit 3.2.0 and its TensorFlow backend (conda-forge's
@@ -76,7 +76,7 @@ about 25 minutes on a 6-core laptop:
    - `results.csv`: one row per code, thread setting, model and structure, with the median
      and fastest times, garbage collection time or cores busy, and DeepMDMolly's largest
      differences from deepmd-kit's energy, forces and virial;
-   - `tables.md`: the tables below, made from `results.csv` (`python report.py
+   - `tables.md`: the tables above, made from `results.csv` (`python report.py
      results/<run>/results.csv` makes them again);
    - `environment.txt`: the machine, the Julia and Python package versions, the deepmd-kit
      commit and the models' checksums;

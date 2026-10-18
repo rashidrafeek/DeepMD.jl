@@ -1,7 +1,7 @@
 """Convert the trained Lennard-Jones model to `.dp` and write reference outputs.
 
 After training (see README.md), run from the training directory:
-    ~/micromamba/envs/dpmolly/bin/python make_reference.py model.pth
+    python make_reference.py model.pth
 which writes `../models/lj_binary.dp` and `../lj_reference.h5` next to this script:
 three validation frames with their Lennard-Jones labels and the PyTorch model's
 predictions, so the tests need no Python.
@@ -20,7 +20,8 @@ HERE = Path(__file__).parent
 
 def main(model_pth):
     dp_path = HERE.parent / "models" / "lj_binary.dp"
-    subprocess.run(["dp", "convert-backend", model_pth, str(dp_path)], check=True)
+    dp = Path(sys.executable).parent / "dp"
+    subprocess.run([str(dp), "convert-backend", model_pth, str(dp_path)], check=True)
     valid = HERE / "data" / "valid"
     types = np.loadtxt(valid / "type.raw", dtype=int)
     s = valid / "set.000"

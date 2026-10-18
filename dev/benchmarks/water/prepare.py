@@ -6,8 +6,8 @@ writes the benchmark structures (one frame replicated 1, 2 and 4 times along eac
 with deepmd-kit's energy, forces and virial for each model. The model is trained only
 long enough to be a realistic network; its accuracy does not matter for timing.
 
-Run with a Python that has deepmd-kit (with TensorFlow), e.g.
-    ~/micromamba/envs/dpmolly/bin/python prepare.py [--workdir DIR] [--source CHECKOUT]
+Run with a Python that has deepmd-kit (with TensorFlow):
+    python prepare.py [--workdir DIR] [--source CHECKOUT]
 Everything goes into the work directory (default: ./work). The example is fetched with a
 sparse git clone, or copied from `--source`, a deepmd-kit checkout at the same tag; the
 commit used is recorded in upstream.txt.

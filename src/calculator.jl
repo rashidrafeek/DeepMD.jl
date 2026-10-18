@@ -125,18 +125,22 @@ function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVe
                   forces::Bool=true, atomic::Bool=false)
     nb, order, ctx = prepare(pot, x, cell, types)
     (; model, ps, st) = pot
-    if atomic || !forces
-        e = nb.D isa Array{<:CPUFloat} ? first(chunked_energies(model, nb.D, ctx, ps, st; gradient=false)) :
-                                          atomic_energies(model, nb.D, ctx, ps, st)
+    if !forces
+        e = atom_energies(model, nb.D, ctx, ps, st)
         energy = sum(e)
-        atomic_out = (; atom_energy=e[order.iperm])
-        forces || return atomic ? merge((; energy), atomic_out) : (; energy)
+        return atomic ? (; energy, atom_energy=e[order.iperm]) : (; energy)
     end
-    energy, G = energy_and_gradient(pot.backend, nb.D, model, ps, st, ctx)
+    energy, G, e = energy_and_gradient(pot.backend, nb.D, model, ps, st, ctx)
     fv = forces_virial(G, nb, order; atomic)
     atomic || return (; energy, fv.forces, fv.virial)
-    return (; energy, fv.forces, fv.virial, atomic_out.atom_energy, fv.atom_virial)
+    e === nothing && (e = atom_energies(model, nb.D, ctx, ps, st))
+    return (; energy, fv.forces, fv.virial, atom_energy=e[order.iperm], fv.atom_virial)
 end
+
+# Per-atom energies without derivatives, on all threads for CPU arrays.
+atom_energies(model, D::Array{<:CPUFloat, 3}, ctx, ps, st) =
+    first(chunked_energies(model, D, ctx, ps, st; gradient=false))
+atom_energies(model, D, ctx, ps, st) = atomic_energies(model, D, ctx, ps, st)
 
 # Within a step, Molly asks for the energy of the structure whose forces it has just
 # computed, for loggers and barostats. The Molly extension records that energy with the
@@ -159,23 +163,27 @@ function step_energy(pot::DeepPotential, step::Integer, structure)
     end
 end
 
-# The hand-written derivatives, for CPU arrays; Zygote otherwise.
+# The total energy, its gradient with respect to D, and the per-atom energies, or nothing
+# if the backend gives only the total. The default backend uses the hand-written
+# derivatives for CPU arrays, which give the per-atom energies, and Zygote otherwise.
 function energy_and_gradient(::Nothing, D::Array{<:CPUFloat, 3}, model, ps, st, ctx)
     e, G = chunked_energies(model, D, ctx, ps, st)
-    return sum(e), G
+    return sum(e), G, e
 end
 energy_and_gradient(::Nothing, D, model, ps, st, ctx) =
     energy_and_gradient(AutoZygote(), D, model, ps, st, ctx)
 
-energy_and_gradient(backend, D, model, ps, st, ctx) =
-    DI.value_and_gradient(total_energy, backend, D, DI.Constant(model), DI.Constant(ps),
-                          DI.Constant(st), DI.Constant(ctx))
+function energy_and_gradient(backend, D, model, ps, st, ctx)
+    energy, G = DI.value_and_gradient(total_energy, backend, D, DI.Constant(model), DI.Constant(ps),
+                                      DI.Constant(st), DI.Constant(ctx))
+    return energy, G, nothing
+end
 
 # Differentiating a closure lets Zygote skip the unused parameter gradients, which it
 # would build for DifferentiationInterface's constant arguments.
 function energy_and_gradient(::AutoZygote, D, model, ps, st, ctx)
     energy, back = Zygote.pullback(D -> total_energy(D, model, ps, st, ctx), D)
-    return energy, only(back(one(energy)))
+    return energy, only(back(one(energy))), nothing
 end
 
 # AtomsBase systems

@@ -29,11 +29,13 @@ end
 @testset "AD backends agree with the built-in derivatives" begin
     (; x, cell, types) = fixture_config("triclinic")
     for name in SUPPORTED_MODELS
-        r = evaluate(DeepPotential(model_path(name)), x, cell, types)
-        rz = evaluate(DeepPotential(model_path(name); backend=AutoZygote()), x, cell, types)
+        r = evaluate(DeepPotential(model_path(name)), x, cell, types; atomic=true)
+        rz = evaluate(DeepPotential(model_path(name); backend=AutoZygote()), x, cell, types; atomic=true)
         @test rz.energy ≈ r.energy rtol = 1e-12
         @test rz.forces ≈ r.forces atol = 1e-12
         @test rz.virial ≈ r.virial atol = 1e-12
+        @test rz.atom_energy ≈ r.atom_energy atol = 1e-12
+        @test rz.atom_virial ≈ r.atom_virial atol = 1e-12
     end
 end
 

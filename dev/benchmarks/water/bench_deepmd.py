@@ -2,7 +2,7 @@
 
 Set the thread counts through deepmd-kit's environment variables, e.g.
     OMP_NUM_THREADS=1 DP_INTRA_OP_PARALLELISM_THREADS=6 DP_INTER_OP_PARALLELISM_THREADS=1 \
-        ~/micromamba/envs/dpmolly/bin/python bench_deepmd.py [workdir [csvfile]]
+        python bench_deepmd.py [workdir [csvfile]]
 Each evaluation computes energy, forces and virial; the median of 10 (after 2 warm-up
 evaluations) is reported. With a csvfile, the results are also written there (run.py
 collects these).

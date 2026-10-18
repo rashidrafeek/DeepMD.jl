@@ -10,8 +10,8 @@ settings (bench_deepmd.py), and writes to results/<date>-<commit>/:
     Manifest.toml    the Julia packages used
     code.diff        uncommitted changes to DeepMDMolly's code, if any
 
-Run with a Python that has deepmd-kit 3.2.0 and its TensorFlow backend, e.g.
-    ~/micromamba/envs/dpmolly/bin/python run.py [--cores N] [--julia CMD] [--workdir DIR]
+Run with a Python that has deepmd-kit 3.2.0 and its TensorFlow backend:
+    python run.py [--cores N] [--julia CMD] [--workdir DIR]
 About 25 minutes on a 6-core laptop, 5 of them to prepare the models.
 """
 
