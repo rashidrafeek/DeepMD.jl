@@ -163,10 +163,11 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 `test/fixtures` holds models with random weights, a small trained model and small
 TensorFlow models (plain and compressed), with reference outputs from deepmd-kit, so the
 tests need no Python. One test reruns the fixture comparison on 4 threads in a
-subprocess. The Enzyme tests take minutes to compile and run only on request:
+subprocess. Enzyme takes minutes to install and compile, so it is not a test dependency;
+its tests run separately, in a temporary environment that the script makes:
 
 ```bash
-DEEPMDMOLLY_TEST_ENZYME=true julia --project=. -e 'using Pkg; Pkg.test()'
+julia test/enzyme.jl
 ```
 
 Regenerating the fixtures needs deepmd-kit; see

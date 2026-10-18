@@ -1,7 +1,13 @@
 # DeepPotential as a Molly general interaction: units, virials, and simulations with a
 # trained model.
 
-using Molly
+# Molly also exports `Atom` and `total_energy`, which the earlier test files take from
+# AtomsBase and DeepMDMolly; on Julia 1.10, `using Molly` would warn about the clash.
+import Molly
+using Molly: AtomData, CRescaleBarostat, CubicBoundary, Langevin, MonteCarloBarostat,
+             ScalarPressureLogger, System, TotalEnergyLogger, TriclinicBoundary,
+             VelocityVerlet, forces, kinetic_energy, mass, potential_energy, pressure,
+             random_velocity, simulate!, temperature, volume
 using Statistics: mean
 using StaticArrays
 using Unitful
