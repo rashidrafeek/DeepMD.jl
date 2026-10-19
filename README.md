@@ -138,12 +138,12 @@ about 280 ms on 1 thread and 120 ms on 6 (`dev/benchmarks/scaling.jl`). DPA-1's 
 costs more: the small `dpa1` test model (sel 54, two attention layers) takes about 3.1 s
 and 1.4 s on the same system (`scaling.jl dpa1`).
 
-On deepmd-kit's se_e2_a water example with 12288 atoms, a force evaluation takes 5.0 s on
+On deepmd-kit's se_e2_a water example with 12288 atoms, a force evaluation takes 3.9 s on
 6 threads, against 7.1 s with deepmd-kit's Python interface (TensorFlow); for the
-compressed model, both take about 3 s. For small systems and compressed models DeepMDMolly
-is still up to 2.4 times slower than deepmd-kit. See
-[dev/benchmarks/water](dev/benchmarks/water/README.md) for the full comparison; `run.py`
-there repeats it from scratch and records the results.
+compressed model, 0.93 s against 3.0 s. DeepMDMolly is faster from 1536 atoms on, and for
+the compressed model at every size; for 192 atoms with the plain model it is 1.5 to 1.9
+times slower. See [dev/benchmarks/water](dev/benchmarks/water/README.md) for the full
+comparison; `run.py` there repeats it from scratch and records the results.
 
 A DifferentiationInterface backend can be used instead, e.g. `backend=AutoZygote()`. Two
 known issues:

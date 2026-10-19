@@ -4,7 +4,8 @@
 
 Prints the tables used in README.md: the median time per evaluation for each code and
 thread setting, the ratio of deepmd-kit's times to DeepMDMolly's, and how far
-DeepMDMolly's results are from deepmd-kit's.
+DeepMDMolly's results are from deepmd-kit's. Times taken from an earlier run (run.py's
+--reuse) are marked with an asterisk.
 """
 
 import csv
@@ -29,6 +30,8 @@ def report(rows):
     ms = lambda r: float(r["median_ms"])
     pick = lambda rs, model, atoms: [r for r in rs if r["model"] == model and int(r["atoms"]) == atoms]
     threads = sorted({r["threads"] for r in ours}, key=lambda t: int(t.split()[0]))
+    date = rows[0].get("date", "")
+    mark = lambda *rs: "*" if any(r.get("date", date) != date for r in rs) else ""
     lines = [f"{rows[0].get('date', '')}, {rows[0].get('cpu', 'unknown CPU')}. DeepMDMolly {ours[0]['version']} "
              f"on {ours[0]['runtime']}; deepmd-kit {theirs[0]['version']} with {theirs[0]['runtime']}. "
              "Median time per evaluation, in ms."]
@@ -42,13 +45,18 @@ def report(rows):
         for atoms in sorted({int(r["atoms"]) for r in rows if r["model"] == model}):
             jl = {r["threads"]: ms(r) for r in pick(ours, model, atoms)}
             dp = pick(theirs, model, atoms)
-            dp1 = next(ms(r) for r in dp if r["threads"] == SINGLE)
+            single = next(r for r in dp if r["threads"] == SINGLE)
+            dp1 = ms(single)
             best = min((r for r in dp if r["threads"] != SINGLE), key=ms)
             lines.append(f"| {atoms} | " + " | ".join(f"{jl[t]:.0f}" for t in threads)
-                         + f" | {dp1:.0f} | {ms(best):.0f} ({best['threads']}) |")
+                         + f" | {dp1:.0f}{mark(single)} | {ms(best):.0f}{mark(best)} ({best['threads']}) |")
             multi = min((v for t, v in jl.items() if t != SINGLE), default=None)
-            ratios.append(f"| {kind} | {atoms} | {dp1 / jl[SINGLE]:.2f} | "
-                          + (f"{ms(best) / multi:.2f} |" if multi else "- |"))
+            ratios.append(f"| {kind} | {atoms} | {dp1 / jl[SINGLE]:.2f}{mark(single)} | "
+                          + (f"{ms(best) / multi:.2f}{mark(best)} |" if multi else "- |"))
+    earlier = sorted({r["date"] for r in theirs if mark(r)})
+    if earlier:
+        lines += ["", f"\\* deepmd-kit's times from an earlier run ({', '.join(earlier)}), with the same models "
+                  "and versions; see environment.txt."]
     lines += ["", "deepmd-kit's time divided by DeepMDMolly's (above 1, DeepMDMolly is faster), on one "
               "thread and with the fastest multithreaded setting of each:", "",
               "| Model | Atoms | 1 thread | Multithreaded |", "|---|---|---|---|", *ratios]

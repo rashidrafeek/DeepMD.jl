@@ -1,0 +1,32 @@
+Run 2026-10-19 09:44: python run.py --reuse results/2026-10-15-8b4781e/results.csv --reuse-case water_se_e2_a:12288
+Machine: AMD Ryzen 5 5625U with Radeon Graphics (6 cores, 12 hardware threads), Linux-6.18.54.1-microsoft-standard-WSL2-x86_64-with-glibc2.39
+DeepMDMolly: 6000730f3d9db3eb5c52090f2d3415a39633d2e1
+deepmd-kit source: https://github.com/deepmodeling/deepmd-kit v3.2.0 8cfd46e37448feca361ff3427a6c2b514ce5a2bb
+deepmd-kit's water_se_e2_a:12288: from results/2026-10-15-8b4781e/results.csv (timed 2026-10-15), not timed in this run
+
+Models and structures (sha256, see checksums in run.py):
+  b1d088e58297c998ea796ee19848686e7ac3937ee0c9b9ce4037551afa5cbf02  water_se_e2_a.pb
+  00b3ab08094e8c122fb2901d25cc61532502aaede6bd861ca883357d65fbd07d  water_se_e2_a_compressed.pb
+  0d5dbf954455fc784b2e85c174807936342718e49138212bbc95a8ef359549fa  structures.h5 (coordinates, cells and types)
+
+Python 3.12.15:
+  deepmd-kit 3.2.0 (cpu_h801c810_mpi_openmpi_6, conda-forge)
+  h5py 3.16.0 (nompi_py312h7082e50_105, conda-forge)
+  libdeepmd 3.2.0 (cpu_h602cc74_mpi_openmpi_6, conda-forge)
+  libtensorflow_cc 2.21.0 (cpu_hfdd93a6_50, conda-forge)
+  numpy 2.5.3 (py312he827f4e_0, conda-forge)
+  python 3.12.15 (h5f976f7_1_cpython, conda-forge)
+  tensorflow 2.21.0 (cpu_py312hdc54481_50, conda-forge)
+  tensorflow-base 2.21.0 (cpu_py312he0eb8de_50, conda-forge)
+
+Julia Version 1.13.1
+Commit 96ca370cf0e (2026-09-25 19:34 UTC)
+Build Info:
+  Official https://julialang.org release
+Platform Info:
+  OS: Linux (x86_64-linux-gnu)
+  CPU: 12 × AMD Ryzen 5 5625U with Radeon Graphics
+  WORD_SIZE: 64
+  LLVM: libLLVM-20.1.8 (ORCJIT, znver3)
+  GC: Built with stock GC
+Threads: 1 default, 1 interactive, 1 GC (on 12 virtual cores)

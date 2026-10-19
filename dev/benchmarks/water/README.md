@@ -18,43 +18,48 @@ tables give the median of 10 evaluations.
 
 ## Results
 
-From [results/2026-10-15-8b4781e](results/2026-10-15-8b4781e), made by `run.py`: AMD
-Ryzen 5 5625U (6 cores, 12 hardware threads) under WSL2; DeepMDMolly 8b4781e on Julia
+From [results/2026-10-19-6000730](results/2026-10-19-6000730), made by `run.py`: AMD
+Ryzen 5 5625U (6 cores, 12 hardware threads) under WSL2; DeepMDMolly 6000730 on Julia
 1.13.1, with BLAS on one thread; deepmd-kit 3.2.0 with TensorFlow 2.21.0. Times in ms.
 deepmd-kit's best multithreaded setting is the fastest of 6 TensorFlow threads (with
 `OMP_NUM_THREADS=1`), 6 TensorFlow and 6 OpenMP threads, and its defaults (all 12
-hardware threads).
+hardware threads). deepmd-kit's plain model with 12288 atoms needed more memory than was
+free, so its times there (\*) are from the run of 2026-10-15, with the same models and
+versions (see `--reuse` below).
 
 Plain model:
 
 | Atoms | DeepMDMolly, 1 thread | DeepMDMolly, 6 threads | deepmd-kit, 1 thread | deepmd-kit, best multithreaded |
 |---|---|---|---|---|
-| 192 | 218 | 112 | 101 | 74 (6 TensorFlow threads) |
-| 1536 | 1499 | 711 | 1306 | 777 (defaults) |
-| 12288 | 10091 | 5027 | 12742 | 7128 (defaults) |
+| 192 | 199 | 112 | 104 | 77 (6 TensorFlow threads) |
+| 1536 | 1078 | 576 | 1334 | 821 (6 TensorFlow threads) |
+| 12288 | 7746 | 3891 | 12742\* | 7128\* (defaults) |
 
 Compressed model:
 
 | Atoms | DeepMDMolly, 1 thread | DeepMDMolly, 6 threads | deepmd-kit, 1 thread | deepmd-kit, best multithreaded |
 |---|---|---|---|---|
-| 192 | 87 | 38 | 44 | 36 (6 TensorFlow threads) |
-| 1536 | 740 | 422 | 312 | 270 (6 TensorFlow threads) |
-| 12288 | 6278 | 2964 | 3531 | 2937 (6 TensorFlow threads) |
+| 192 | 37 | 14 | 39 | 36 (6 TensorFlow threads) |
+| 1536 | 292 | 137 | 346 | 266 (6 TensorFlow threads) |
+| 12288 | 2066 | 934 | 4834 | 3022 (6 TensorFlow threads) |
 
 DeepMDMolly's results match deepmd-kit's: |ΔE| ≤ 3e-10 eV, |ΔF| ≤ 6e-13 eV/Å and
 |ΔW| ≤ 3e-9 eV.
 
-- **Plain model:** for 12288 atoms DeepMDMolly is faster, 1.26 times on one thread and
-  1.42 times multithreaded. For 1536 atoms the two are close (DeepMDMolly 1.15 times
-  slower on one thread, 1.09 times faster multithreaded); for 192 atoms it is 1.5 to
-  2.2 times slower.
-- **Compressed model:** DeepMDMolly is slower: 1.8 to 2.4 times on one thread, and
-  level to 1.6 times multithreaded. deepmd-kit's compressed kernel combines the table lookup
-  with the descriptor's contraction, so the embedding outputs are never stored; DeepMDMolly
-  8b4781e evaluated the tables into the full embedding matrix and then contracted it.
-  Later versions combine the two as deepmd-kit does.
-- **Threads:** DeepMDMolly gains 1.75 to 2.3 times on 6 cores. Garbage collection takes
-  16-56% of its time, the most with threads and small systems.
+- **Plain model:** from 1536 atoms on, DeepMDMolly is faster: 1.24 times on one thread
+  and 1.43 times multithreaded for 1536 atoms, 1.64 and 1.83 times for 12288. For 192
+  atoms it is 1.5 to 1.9 times slower.
+- **Compressed model:** DeepMDMolly is faster at every size, 1.04 to 2.3 times on one
+  thread and 1.9 to 3.2 times multithreaded. deepmd-kit's one-thread time for 12288 atoms
+  varied in this run (fastest 3964 ms); on 2026-10-15 it was 3531 ms, which would make
+  that ratio 1.7. Like deepmd-kit's compressed kernel, DeepMDMolly evaluates the tables
+  inside the descriptor's contraction, so the embedding outputs are never stored.
+- **Threads:** DeepMDMolly gains 1.8 to 2.7 times on 6 cores. Garbage collection takes
+  8-58% of its time, the most with threads and small systems.
+- **Previous run:** [results/2026-10-15-8b4781e](results/2026-10-15-8b4781e), with
+  DeepMDMolly 8b4781e, which stored the compressed models' embedding outputs and had a
+  much slower neighbor search (half of a compressed evaluation); compressed models took
+  87/740/6278 ms on one thread and 38/422/2964 ms on six.
 
 ## Running
 
@@ -84,6 +89,17 @@ about 25 minutes on a 6-core laptop:
    - `Manifest.toml`: the Julia packages used;
    - `code.diff`: uncommitted changes to DeepMDMolly's `src/`, `ext/` and `Project.toml`, if
      any. Otherwise the commit in the directory name is the code that was timed.
+
+deepmd-kit needs more than 5 GB of memory for the plain model with 12288 atoms. Without
+that much free, its times for that case can be taken from an earlier run with the same
+models and versions (`environment.txt` lists both) instead of timed:
+
+```bash
+python run.py --reuse results/2026-10-15-8b4781e/results.csv --reuse-case water_se_e2_a:12288
+```
+
+The reused rows keep their date in `results.csv`, `tables.md` marks them, and
+`environment.txt` says where they came from.
 
 To repeat a run, check out its commit, copy its `Manifest.toml` to the repository root, use
 the Python packages in its `environment.txt`, and run `run.py`. `work/` (about 100 MB, mostly

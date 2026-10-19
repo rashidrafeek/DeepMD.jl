@@ -2,15 +2,15 @@
 
 Set the thread counts through deepmd-kit's environment variables, e.g.
     OMP_NUM_THREADS=1 DP_INTRA_OP_PARALLELISM_THREADS=6 DP_INTER_OP_PARALLELISM_THREADS=1 \
-        python bench_deepmd.py [workdir [csvfile]]
+        python bench_deepmd.py [--skip MODEL:ATOMS ...] [workdir [csvfile]]
 Each evaluation computes energy, forces and virial; the median of 10 (after 2 warm-up
 evaluations) is reported. With a csvfile, the results are also written there (run.py
-collects these).
+collects these). `--skip water_se_e2_a:12288` leaves out that model on that structure.
 """
 
+import argparse
 import csv
 import os
-import sys
 import time
 
 THREAD_VARS = ("OMP_NUM_THREADS", "DP_INTRA_OP_PARALLELISM_THREADS", "DP_INTER_OP_PARALLELISM_THREADS")
@@ -35,8 +35,12 @@ def threads_label(omp, intra, inter):
     return " ".join(f"{v}={x}" for v, x in zip(THREAD_VARS, (omp, intra, inter)) if x is not None)
 
 
-work = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "work"))
-csvfile = sys.argv[2] if len(sys.argv) > 2 else None
+parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+parser.add_argument("workdir", nargs="?", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "work"))
+parser.add_argument("csvfile", nargs="?")
+parser.add_argument("--skip", action="append", default=[], metavar="MODEL:ATOMS", help="a case not to time")
+args = parser.parse_args()
+work, csvfile = os.path.abspath(args.workdir), args.csvfile
 cfg = tfenv.default_tf_session_config
 print(f"OMP_NUM_THREADS={setting[0]}: TensorFlow intra-op "
       f"{cfg.intra_op_parallelism_threads}, inter-op {cfg.inter_op_parallelism_threads}")
@@ -51,6 +55,9 @@ with h5py.File(os.path.join(work, "structures.h5")) as f:
         for name in names:
             g = f[name]
             x, c, t = g["coord"][()].reshape(1, -1), g["cell"][()].reshape(1, -1), g["atype"][()]
+            if f"{model}:{len(t)}" in args.skip:
+                print(f"{model:26s} {len(t):6d} atoms: skipped")
+                continue
             for _ in range(2):
                 dp.eval(x, c, t)
             wall, cpu = [], []

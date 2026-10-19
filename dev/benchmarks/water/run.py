@@ -13,6 +13,10 @@ settings (bench_deepmd.py), and writes to results/<date>-<commit>/:
 Run with a Python that has deepmd-kit 3.2.0 and its TensorFlow backend:
     python run.py [--cores N] [--julia CMD] [--workdir DIR]
 About 25 minutes on a 6-core laptop, 5 of them to prepare the models.
+
+deepmd-kit's cases that need more memory than is free can be taken from an earlier run
+with the same models and versions instead of timed:
+    python run.py --reuse results/<run>/results.csv --reuse-case water_se_e2_a:12288
 """
 
 import argparse
@@ -104,7 +108,18 @@ def checksums(work):
     return lines + [f"  {structures.hexdigest()}  structures.h5 (coordinates, cells and types)"]
 
 
-def record_environment(out, work, julia, version, machine):
+def reused_rows(path, cases, settings):
+    """deepmd-kit's rows for `cases` (model:atoms) in an earlier results.csv, one per thread setting."""
+    with open(path, newline="") as f:
+        rows = [r for r in csv.DictReader(f) if r["code"] == "deepmd-kit" and f"{r['model']}:{r['atoms']}" in cases]
+    for case in cases:
+        found = sorted(r["settings"] for r in rows if f"{r['model']}:{r['atoms']}" == case)
+        if found != sorted(settings):
+            sys.exit(f"{path} has deepmd-kit's {case} for {found}, not for {sorted(settings)}")
+    return rows
+
+
+def record_environment(out, work, julia, version, machine, reused=""):
     info = subprocess.run([julia, f"--project={REPO}", "-e",
                            "using InteractiveUtils; versioninfo(); println(Base.active_manifest())"],
                           capture_output=True, text=True, check=True).stdout.rstrip().splitlines()
@@ -121,6 +136,7 @@ def record_environment(out, work, julia, version, machine):
              + (", with the changes in code.diff and these files changed:" if dirty else ""),
              *(["  " + line for line in git("status", "--short", "--", *CODE).splitlines()] if dirty else []),
              f"deepmd-kit source: {upstream}",
+             *([reused] if reused else []),
              "", "Models and structures (sha256, see checksums in run.py):", *checksums(work),
              "", f"Python {platform.python_version()}:", *("  " + p for p in python_packages()),
              "", *info[:-1]]
@@ -142,21 +158,32 @@ def main():
                         help="threads for the multithreaded runs (default: the number of cores)")
     parser.add_argument("--julia", default="julia", help="the Julia command (default: julia)")
     parser.add_argument("--out", help="the results directory (default: results/<date>-<commit>)")
+    parser.add_argument("--reuse", metavar="CSV", help="an earlier results.csv to take the --reuse-case rows from")
+    parser.add_argument("--reuse-case", action="append", default=[], metavar="MODEL:ATOMS",
+                        help="a deepmd-kit case to take from --reuse instead of timing it, e.g. water_se_e2_a:12288")
     args = parser.parse_args()
+    if bool(args.reuse) != bool(args.reuse_case):
+        parser.error("--reuse and --reuse-case go together")
     work, n = os.path.abspath(args.workdir), args.cores
     date, version, machine = datetime.date.today().isoformat(), code_version(), cpu()
     out = os.path.abspath(args.out or os.path.join(HERE, "results", f"{date}-{version}"))
+
+    deepmd = [sys.executable, os.path.join(HERE, "bench_deepmd.py"), *(a for c in args.reuse_case for a in ("--skip", c))]
+    deepmd_settings = [dict(zip(THREAD_VARS, (omp, intra, 1))) for omp, intra in [(1, 1)] + ([(1, n), (n, n)] if n > 1 else [])]
+    deepmd_settings.append({})   # deepmd-kit's defaults
+    label = lambda s: " ".join(f"{k}={v}" for k, v in s.items()) or "defaults"   # as in bench_deepmd.py
+    reused = reused_rows(args.reuse, args.reuse_case, [label(s) for s in deepmd_settings]) if args.reuse else []
+    note = (f"deepmd-kit's {', '.join(args.reuse_case)}: from {os.path.relpath(os.path.abspath(args.reuse), HERE)} "
+            f"(timed {', '.join(sorted({r['date'] for r in reused}))}), not timed in this run" if reused else "")
     os.makedirs(out, exist_ok=True)
 
     prepare(work, args.source)
     subprocess.run([args.julia, f"--project={REPO}", "-e", "using Pkg; Pkg.instantiate()"], check=True)
-    record_environment(out, work, args.julia, version, machine)
+    record_environment(out, work, args.julia, version, machine, note)
 
     julia = [args.julia, f"--project={REPO}", "-t"]
     runs = [([*julia, str(t), os.path.join(HERE, "bench.jl")], {}) for t in sorted({1, n})]
-    for omp, intra in [(1, 1)] + ([(1, n), (n, n)] if n > 1 else []):
-        runs.append(([sys.executable, os.path.join(HERE, "bench_deepmd.py")], dict(zip(THREAD_VARS, (omp, intra, 1)))))
-    runs.append(([sys.executable, os.path.join(HERE, "bench_deepmd.py")], {}))   # deepmd-kit's defaults
+    runs += [(deepmd, s) for s in deepmd_settings]
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         for i, (cmd, settings) in enumerate(runs):
@@ -167,6 +194,7 @@ def main():
             subprocess.run([*cmd, work, part], env=env, check=True)
             with open(part, newline="") as f:
                 rows += [dict(r, date=date, cpu=machine) for r in csv.DictReader(f)]
+    rows += reused
 
     with open(os.path.join(out, "results.csv"), "w", newline="") as f:
         writer = csv.DictWriter(f, COLUMNS)
