@@ -39,6 +39,11 @@ random_cell(rng) = [8.0 0 0; 0 7.0 0; 0 0 9.0] .+ 1.5 .* (rand(rng, 3, 3) .- 0.5
     thin = [10.0 0 0; 0 10.0 0; 0 0 2.0]
     x = thin * rand(rng, 3, 6)
     @test candidate_pairs(find_candidates(x, thin, 4.5)) == brute_force_pairs(x, thin, 4.5)
+    # Pairs spread over a large region, for which the cell list takes fewer, larger bins.
+    x = 100 .* rand(rng, 3, 15)
+    x = [x x .+ 3 .* (rand(rng, 3, 15) .- 0.5)]
+    @test length(candidate_pairs(find_candidates(x, nothing, 4.5))) >= 30
+    @test candidate_pairs(find_candidates(x, nothing, 4.5)) == brute_force_pairs(x, nothing, 4.5)
 end
 
 @testset "padded slots" begin
@@ -78,6 +83,31 @@ end
     nbm = pad_neighbors((mixed,), x, cell, find_candidates(x, cell, 4.0), order)
     r = [norm(nbm.D[:, k, 1]) for k in 1:7 if nbm.mask[k, 1] == 1]
     @test issorted(r)
+end
+
+# Two atoms in a small cubic cell: each has 8 images of the other at one distance and 6 of
+# itself at another, more than the sections hold, so the order of ties decides which are
+# kept. It does not depend on the candidates' order.
+@testset "padded slots: ties" begin
+    cell = [3.0 0 0; 0 3.0 0; 0 0 3.0]
+    x = [0.0 1.5; 0.0 1.5; 0.0 1.5]
+    order = AtomOrder([1, 2], 2)
+    candidates = find_candidates(x, cell, 3.5)
+    @test diff(candidates.offsets) == [14, 14]
+    rng = Xoshiro(4)
+    # Filled slots: of the nearest 8 (all images of the other atom), as many as their type's
+    # section holds; the nearest sel[t] of each type t; the nearest 7.
+    for (spec, filled) in ((NeighborSpec(3.5, [3, 5], false), [5, 3]), (NeighborSpec(3.5, [3, 5], false, true), [8, 8]),
+                           (NeighborSpec(3.5, [7], true), [7, 7]))
+        nb = pad_neighbors((spec,), x, cell, candidates, order)
+        @test vec(sum(nb.mask; dims=1)) == filled
+        for trial in 1:5
+            p = reduce(vcat, [(candidates.offsets[i] - 1) .+ randperm(rng, 14) for i in 1:2])
+            shuffled = Candidates(candidates.offsets, candidates.neighbor[p], candidates.image[p])
+            nbs = pad_neighbors((spec,), x, cell, shuffled, order)
+            @test nbs.D == nb.D && nbs.index == nb.index && nbs.mask == nb.mask
+        end
+    end
 end
 
 @testset "candidate reuse with a skin" begin
