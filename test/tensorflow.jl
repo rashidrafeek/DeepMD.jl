@@ -176,3 +176,23 @@ end
     @test r32.energy ≈ r.energy rtol = 1e-5
     @test r32.forces ≈ r.forces rtol = 1e-3
 end
+
+# The table lookup fused with se_e2_a's contraction against the two done separately, for
+# inputs below the table, in both its parts and beyond its end.
+@testset "compressed models: fused contraction" begin
+    net = first(DeepPotential(tf_model_path("se_e2_a_tf_compressed")).model.descriptor.embeddings)
+    rng = Xoshiro(7)
+    ng, nslot, nat = DeepMDMolly.out_dims(net), 12, 5
+    R = randn(rng, 4, nslot, nat)
+    R[1, :, :] = reshape(shuffle(rng, range(net.lower - 0.5, net.xmax + 0.5; length=nslot * nat)), nslot, nat)
+    unfused(R) = NNlib.batched_mul(reshape(DeepMDMolly.tabulate(net, reshape(R[1:1, :, :], 1, :)), ng, nslot, nat),
+                                   NNlib.batched_transpose(R))
+    @test DeepMDMolly.tabulated_contract(net, R) ≈ unfused(R)
+    ΔT = randn(rng, ng, 4, nat)
+    ΔR = only(Zygote.gradient(R -> sum(ΔT .* unfused(R)), R))
+    @test DeepMDMolly.tabulated_contract_pullback(net, R, ΔT) ≈ ΔR
+    @test only(Zygote.gradient(R -> sum(ΔT .* DeepMDMolly.tabulated_contract(net, R)), R)) ≈ ΔR
+    # Slots with a zero mask are skipped.
+    mask = rand(rng, (0.0, 1.0), nslot, nat)
+    @test DeepMDMolly.tabulated_contract_pullback(net, R, ΔT, mask) ≈ ΔR .* reshape(mask, 1, nslot, nat)
+end

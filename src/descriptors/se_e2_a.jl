@@ -105,7 +105,8 @@ end
 
 # Hand-written derivative for CPU arrays: the environment matrix derivative in closed
 # form, the contractions as batched products, and the networks through their layers'
-# rrules. Zygote's generic version spends most of its time on this glue.
+# rrules (see `contract_pullback`; tabulated networks are fused with the contraction).
+# Zygote's generic version spends most of its time on this glue.
 function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T, 3}, ctx, eps,
                               davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
@@ -114,11 +115,10 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
     Rn = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
     Tm = zeros(T, ng, 4, nat)
     saved = map(se_a_blocks(d, ctx)) do (net, slots, atoms)
-        Rb = Rn[:, slots, atoms]
-        g, back = net_with_pullback(d.embeddings[net], reshape(Rb[1:1, :, :], 1, :), eps[net])
-        g3 = reshape(g, ng, length(slots), length(atoms))
-        view(Tm, :, :, atoms) .+= batched_mul(g3, batched_transpose(Rb))
-        (; net, slots, atoms, Rb, g3, back)
+        Tb, back = contract_pullback(d.embeddings[net], Rn[:, slots, atoms], eps[net],
+                                     view(ctx.mask, slots, atoms))
+        view(Tm, :, :, atoms) .+= Tb
+        (; net, slots, atoms, back)
     end
     Tm ./= d.original_nnei
     T1 = Tm[1:axis, :, :]
@@ -132,12 +132,8 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
         ΔT ./= d.original_nnei
         ΔRn = zeros(T, 4, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
-        for (; net, slots, atoms, Rb, g3, back) in saved
-            ΔTb = ΔT[:, :, atoms]
-            # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.
-            Δs, Δeps[net] = back(reshape(batched_mul(ΔTb, Rb), ng, :))
-            ΔRb = batched_mul(batched_transpose(ΔTb), g3)
-            view(ΔRb, 1, :, :) .+= reshape(Δs, size(ΔRb, 2), size(ΔRb, 3))
+        for (; net, slots, atoms, back) in saved
+            ΔRb, Δeps[net] = back(ΔT[:, :, atoms])
             view(ΔRn, :, slots, atoms) .+= ΔRb
         end
         ΔD = env_matrix_pullback(ΔRn ./ dstd, D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection)
@@ -146,6 +142,29 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
         return no, no, ΔD, no, Δeps_all, no, no
     end
     return desc, se_a_pullback
+end
+
+"""
+    contract_pullback(net, R, ps, mask) -> (T, pullback)
+
+One block's `T = Σⱼ g(R[1, j]) ⊗ R[:, j]` (ng × 4 × natoms) for `R` (4 × nslot × natoms),
+and a pullback `ΔT -> (ΔR, Δps)`. This method evaluates the network through its layers'
+pullbacks and contracts with batched products; tabulated networks fuse the two. `ΔR` is
+needed only where `mask` is nonzero, since padding does not depend on the positions, but
+the parameters' gradient takes every slot.
+"""
+function contract_pullback(net, R::Array{T, 3}, ps, mask) where {T}
+    ng = out_dims(net)
+    g, back = net_with_pullback(net, reshape(R[1:1, :, :], 1, :), ps)
+    g3 = reshape(g, ng, size(R, 2), size(R, 3))
+    function contract_back(ΔT)
+        # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.
+        Δs, Δps = back(reshape(batched_mul(ΔT, R), ng, :))
+        ΔR = batched_mul(batched_transpose(ΔT), g3)
+        view(ΔR, 1, :, :) .+= reshape(Δs, size(ΔR, 2), size(ΔR, 3))
+        return ΔR, Δps
+    end
+    return batched_mul(g3, batched_transpose(R)), contract_back
 end
 
 # The neighbor count that T is divided by. read_pb records `original_sel` for TensorFlow

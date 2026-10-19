@@ -40,7 +40,10 @@ LuxCore.initialparameters(::AbstractRNG, ::TabulatedNet) = NamedTuple()
 LuxCore.initialstates(::AbstractRNG, ::TabulatedNet) = NamedTuple()
 
 out_dims(net::TabulatedNet) = size(net.coefficients, 1)
-max_width(net::TabulatedNet) = out_dims(net)
+# On CPU arrays the outputs are never stored (see `tabulated_contract`): a chunk of atoms
+# holds about 16 values per neighbor slot, the environment matrix, the displacements and
+# their gradients.
+max_width(net::TabulatedNet) = 16
 
 (net::TabulatedNet)(x::AbstractMatrix, ps, st) = (tabulate(net, x), st)
 
@@ -68,8 +71,10 @@ primal(x::ForwardDiff.Dual) = primal(ForwardDiff.value(x))
     end
 end
 
-@inline value(c, k, i, t) = evalpoly(t, (c[k, 1, i], c[k, 2, i], c[k, 3, i], c[k, 4, i], c[k, 5, i], c[k, 6, i]))
-@inline slope(c, k, i, t) = evalpoly(t, (c[k, 2, i], 2 * c[k, 3, i], 3 * c[k, 4, i], 4 * c[k, 5, i], 5 * c[k, 6, i]))
+Base.@propagate_inbounds value(c, k, i, t) =
+    evalpoly(t, (c[k, 1, i], c[k, 2, i], c[k, 3, i], c[k, 4, i], c[k, 5, i], c[k, 6, i]))
+Base.@propagate_inbounds slope(c, k, i, t) =
+    evalpoly(t, (c[k, 2, i], 2 * c[k, 3, i], 3 * c[k, 4, i], 4 * c[k, 5, i], 5 * c[k, 6, i]))
 
 """
     tabulate(net, x) -> y
@@ -122,9 +127,101 @@ function ChainRulesCore.rrule(::typeof(tabulate), net::TabulatedNet, x::Abstract
     return y, tabulate_back
 end
 
-function net_with_pullback(net::TabulatedNet, x::Matrix{<:CPUFloat}, ps)
-    y = tabulate(net, x)
-    return y, Δy -> (tabulate_pullback(net, x, Δy), ChainRulesCore.NoTangent())
+"""
+    tabulated_contract(net, R) -> T
+
+se_e2_a's contraction with the table lookup fused into it, as in deepmd-kit's
+TabulateFusionSeA, so the embedding outputs are never stored. For `R` (4 × nslot × natoms),
+`T[k, m, a] = Σⱼ y[k](R[1, j, a]) R[m, j, a]` (out × 4 × natoms), with `y` the network's
+outputs.
+"""
+function tabulated_contract(net::TabulatedNet, R::Array{T, 3}) where {T <: CPUFloat}
+    c = net.coefficients
+    out = zeros(T, out_dims(net), 4, size(R, 3))
+    @inbounds for a in axes(R, 3), j in axes(R, 2)
+        i, t, δ = locate(net, R[1, j, a])
+        r1, r2, r3, r4 = R[1, j, a], R[2, j, a], R[3, j, a], R[4, j, a]
+        if iszero(δ)
+            @simd for k in axes(c, 1)
+                y = value(c, k, i, t)
+                out[k, 1, a] += y * r1
+                out[k, 2, a] += y * r2
+                out[k, 3, a] += y * r3
+                out[k, 4, a] += y * r4
+            end
+        else
+            for k in axes(c, 1)
+                y = value(c, k, i, t) + slope(c, k, i, t) * δ
+                out[k, 1, a] += y * r1
+                out[k, 2, a] += y * r2
+                out[k, 3, a] += y * r3
+                out[k, 4, a] += y * r4
+            end
+        end
+    end
+    return out
+end
+
+"""
+    tabulated_contract_pullback(net, R, ΔT, mask=nothing) -> ΔR
+
+The pullback of [`tabulated_contract`](@ref), recomputing the outputs and their slopes.
+With a `mask` (nslot × natoms), only for the slots where it is nonzero; the others get
+zero.
+"""
+function tabulated_contract_pullback(net::TabulatedNet, R::Array{T, 3}, ΔT::AbstractArray{T, 3},
+                                     mask=nothing) where {T <: CPUFloat}
+    c = net.coefficients
+    ΔR = zeros(T, size(R))
+    @inbounds for a in axes(R, 3), j in axes(R, 2)
+        mask === nothing || !iszero(mask[j, a]) || continue
+        i, t, δ = locate(net, R[1, j, a])
+        r1, r2, r3, r4 = R[1, j, a], R[2, j, a], R[3, j, a], R[4, j, a]
+        # ΔR[m] = Σₖ ΔT[k, m] y[k], and the input's share Σₖ y'[k] Σₘ ΔT[k, m] R[m].
+        s1 = s2 = s3 = s4 = sx = zero(T)
+        if iszero(δ)
+            @simd for k in axes(c, 1)
+                y, dy = value(c, k, i, t), slope(c, k, i, t)
+                g1, g2, g3, g4 = ΔT[k, 1, a], ΔT[k, 2, a], ΔT[k, 3, a], ΔT[k, 4, a]
+                s1 += g1 * y
+                s2 += g2 * y
+                s3 += g3 * y
+                s4 += g4 * y
+                sx += dy * (g1 * r1 + g2 * r2 + g3 * r3 + g4 * r4)
+            end
+        else
+            for k in axes(c, 1)
+                dy = slope(c, k, i, t)
+                y = value(c, k, i, t) + dy * δ
+                g1, g2, g3, g4 = ΔT[k, 1, a], ΔT[k, 2, a], ΔT[k, 3, a], ΔT[k, 4, a]
+                s1 += g1 * y
+                s2 += g2 * y
+                s3 += g3 * y
+                s4 += g4 * y
+                sx += dy * (g1 * r1 + g2 * r2 + g3 * r3 + g4 * r4)
+            end
+        end
+        ΔR[1, j, a] = s1 + sx
+        ΔR[2, j, a] = s2
+        ΔR[3, j, a] = s3
+        ΔR[4, j, a] = s4
+    end
+    return ΔR
+end
+
+function ChainRulesCore.rrule(::typeof(tabulated_contract), net::TabulatedNet, R::Array{<:CPUFloat, 3})
+    no = ChainRulesCore.NoTangent()
+    contract_back(ΔT) = (no, no, tabulated_contract_pullback(net, R, ChainRulesCore.unthunk(ΔT)))
+    return tabulated_contract(net, R), contract_back
+end
+
+# se_e2_a's contraction on CPU arrays; dual numbers and other arrays take the generic
+# method, which stores the outputs.
+embed_contract(net::TabulatedNet, ps, R::Array{<:CPUFloat, 3}) = tabulated_contract(net, R)
+
+function contract_pullback(net::TabulatedNet, R::Array{<:CPUFloat, 3}, ps, mask)
+    T = tabulated_contract(net, R)
+    return T, ΔT -> (tabulated_contract_pullback(net, R, ΔT, mask), ChainRulesCore.NoTangent())
 end
 
 # deepmd-kit stores each table as (nintervals, 6 × out) row-major, read as (6 × out, nintervals).

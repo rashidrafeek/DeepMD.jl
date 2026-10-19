@@ -51,7 +51,8 @@ DeepMDMolly's results match deepmd-kit's: |ΔE| ≤ 3e-10 eV, |ΔF| ≤ 6e-13 eV
 - **Compressed model:** DeepMDMolly is slower: 1.8 to 2.4 times on one thread, and
   level to 1.6 times multithreaded. deepmd-kit's compressed kernel combines the table lookup
   with the descriptor's contraction, so the embedding outputs are never stored; DeepMDMolly
-  evaluates the tables into the full embedding matrix and then contracts it.
+  8b4781e evaluated the tables into the full embedding matrix and then contracted it.
+  Later versions combine the two as deepmd-kit does.
 - **Threads:** DeepMDMolly gains 1.75 to 2.3 times on 6 cores. Garbage collection takes
   16-56% of its time, the most with threads and small systems.
 
