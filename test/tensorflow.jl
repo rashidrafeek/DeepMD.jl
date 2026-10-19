@@ -1,11 +1,14 @@
-# TensorFlow frozen models (se_e2_a plain and compressed, and se_atten) against deepmd-kit's
-# TensorFlow backend.
+# TensorFlow frozen models (se_e2_a, se_e2_r and se_e3 plain and compressed, hybrid,
+# se_atten, with exclusions, parameters or DP+ZBL) against deepmd-kit's TensorFlow backend.
 
 using ADTypes: AutoForwardDiff
 
 const TF_REFERENCES = joinpath(FIXTURES, "tf_reference.h5")
 const TF_MODELS = ["se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_one_side", "se_e2_a_tf_one_side_compressed",
-                   "se_atten_tf", "se_atten_tf_one_side", "se_e2_a_tf_adjusted_sel", "se_atten_tf_adjusted_sel"]
+                   "se_atten_tf", "se_atten_tf_one_side", "se_e2_a_tf_adjusted_sel", "se_atten_tf_adjusted_sel",
+                   "se_e2_r_tf", "se_e2_r_tf_compressed", "se_e2_r_tf_one_side", "se_e2_r_tf_one_side_compressed",
+                   "se_e3_tf", "se_e3_tf_compressed", "hybrid_tf", "se_e2_a_tf_exclude", "se_e2_r_tf_exclude",
+                   "se_e2_a_tf_fparam", "se_e2_a_tf_zbl"]
 tf_model_path(name) = joinpath(FIXTURES, "models", "$name.pb")
 
 function tf_config(name)
@@ -18,25 +21,39 @@ end
 
 tf_configs() = h5open(f -> sort(keys(f["configs"])), TF_REFERENCES)
 
+# With the frame and atomic parameters of the evaluation, if the model takes any.
 function tf_reference(model, config)
     h5open(TF_REFERENCES) do f
         g = f["models/$model/$config"]
         (; energy=read(g["energy"]), forces=read(g["force"]), virial=read(g["virial"]),
-           atom_energy=vec(read(g["atom_energy"])), atom_virial=read(g["atom_virial"]))
+           atom_energy=vec(read(g["atom_energy"])), atom_virial=read(g["atom_virial"]),
+           fparam=haskey(g, "fparam") ? read(g["fparam"]) : nothing,
+           aparam=haskey(g, "aparam") ? read(g["aparam"]) : nothing)
     end
 end
 
 @testset "TensorFlow models: $name" for name in TF_MODELS
     pot = DeepPotential(tf_model_path(name))
     @test DeepMDMolly.type_map(pot) == ["Ar", "Kr"]
-    if startswith(name, "se_atten")
-        @test pot.model.descriptor isa DeepMDMolly.DescrptDPA1
-        @test pot.model.descriptor.zero_padding
+    model = pot.model
+    if endswith(name, "_zbl")
+        @test model isa DeepMDMolly.LinearModel
+        @test model.models[2] isa DeepMDMolly.PairTabModel
+        # The pair table takes the descriptor's neighbors.
+        @test allequal(DeepMDMolly.neighbor_specs(model))
+    elseif startswith(name, "se_atten")
+        @test model.descriptor isa DeepMDMolly.DescrptDPA1
+        @test model.descriptor.zero_padding
+    elseif startswith(name, "hybrid")
+        @test model.descriptor isa DeepMDMolly.DescrptHybrid
+        # Each descriptor has its own list.
+        @test [spec.rcut for spec in DeepMDMolly.neighbor_specs(model)] == [6.0, 4.0]
+        @test all(spec -> spec.per_type, DeepMDMolly.neighbor_specs(model))
     else
         compressed = endswith(name, "compressed")
-        @test eltype(pot.model.descriptor.embeddings) <: (compressed ? DeepMDMolly.TabulatedNet : DeepMDMolly.DPNet)
+        @test eltype(model.descriptor.embeddings) <: (compressed ? DeepMDMolly.TabulatedNet : DeepMDMolly.DPNet)
         # In crowded, TensorFlow's neighbor selection by type matters.
-        @test only(DeepMDMolly.neighbor_specs(pot.model)).per_type
+        @test only(DeepMDMolly.neighbor_specs(model)).per_type
     end
     # cluster, lj_frame and close_pair have a pair within 0.005 Å of the cutoff. There the
     # switch function keeps only about half its digits, rounding differently in deepmd-kit's
@@ -46,13 +63,19 @@ end
     @testset "$config" for config in tf_configs()
         (; x, cell, types) = tf_config(config)
         ref = tf_reference(name, config)
-        r = evaluate(pot, x, cell, types; atomic=true)
+        r = evaluate(pot, x, cell, types; atomic=true, ref.fparam, ref.aparam)
         @test r.energy ≈ ref.energy atol = 1e-10
         @test r.forces ≈ ref.forces atol = 1e-10
         @test r.virial ≈ ref.virial atol = vtol
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
-        @test r.atom_virial ≈ ref.atom_virial atol = vtol
-        @test evaluate(pot, x, cell, types; forces=false).energy ≈ r.energy
+        if endswith(name, "_zbl")
+            # TensorFlow splits each pair's virial from the table between its two atoms;
+            # here, as for the network, it goes to the neighbor.
+            @test dropdims(sum(r.atom_virial; dims=3); dims=3) ≈ r.virial atol = 1e-10
+        else
+            @test r.atom_virial ≈ ref.atom_virial atol = vtol
+        end
+        @test evaluate(pot, x, cell, types; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
     end
 end
 
@@ -148,7 +171,8 @@ end
 
 @testset "compressed models: derivatives" begin
     # close_pair reaches the tables' extrapolation range and small_triclinic beyond its end.
-    for name in ("se_e2_a_tf_compressed", "se_e2_a_tf_one_side_compressed"), config in ("close_pair", "small_triclinic")
+    for name in ("se_e2_a_tf_compressed", "se_e2_a_tf_one_side_compressed", "se_e2_r_tf_compressed", "se_e3_tf_compressed"),
+        config in ("close_pair", "small_triclinic")
         pot = DeepPotential(tf_model_path(name); skin=0.0)
         (; x, cell, types) = tf_config(config)
         r = evaluate(pot, x, cell, types)
@@ -175,6 +199,20 @@ end
     @test r32.energy isa Float32
     @test r32.energy ≈ r.energy rtol = 1e-5
     @test r32.forces ≈ r.forces rtol = 1e-3
+end
+
+# The hand-written derivatives against Zygote on the generic code, for the other kinds of
+# model. close_pair has a pair within DP+ZBL's switching range.
+@testset "TensorFlow models: Zygote, $name" for name in ("se_e2_r_tf", "se_e2_r_tf_compressed", "se_e3_tf_compressed",
+                                                          "hybrid_tf", "se_e2_a_tf_exclude", "se_e2_r_tf_exclude",
+                                                          "se_e2_a_tf_fparam", "se_e2_a_tf_zbl")
+    (; x, cell, types) = tf_config("close_pair")
+    ref = tf_reference(name, "close_pair")
+    r = evaluate(DeepPotential(tf_model_path(name)), x, cell, types; ref.fparam, ref.aparam)
+    rz = evaluate(DeepPotential(tf_model_path(name); backend=AutoZygote()), x, cell, types; ref.fparam, ref.aparam)
+    @test rz.energy ≈ r.energy rtol = 1e-12
+    @test rz.forces ≈ r.forces atol = 1e-10
+    @test rz.virial ≈ r.virial atol = 1e-10
 end
 
 # The table lookup fused with se_e2_a's contraction against the two done separately, for

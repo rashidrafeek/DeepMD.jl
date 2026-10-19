@@ -19,8 +19,8 @@ NeighborCache{T}() where {T} =
     NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, 0, nothing, zero(T), ReentrantLock())
 
 """
-    DeepPotential(path; precision=Float64, backend=nothing, skin=1.0)
-    DeepPotential(model, ps, st; backend=nothing, skin=1.0)
+    DeepPotential(path; precision=Float64, backend=nothing, skin=1.0, fparam=nothing, aparam=nothing)
+    DeepPotential(model, ps, st; backend=nothing, skin=1.0, fparam=nothing, aparam=nothing)
 
 A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file or a
 TensorFlow frozen model (`.pb`, compressed or not); convert PyTorch models with
@@ -34,23 +34,28 @@ works as a general interaction in Molly through the package extension.
   Distributions) is loaded on Julia 1.13, so keep the default with Molly.
 - `skin` (Å): candidate neighbors are found within `rcut + skin` and reused until an atom
   moves more than `skin / 2` or the cell changes. Use 0 to search on every call.
+- `fparam`, `aparam`: the frame and atomic parameters for models that take them (see
+  [`evaluate`](@ref)), used when a call does not give its own, as in Molly simulations.
 
 Calls on one `DeepPotential` are serialized by a lock; use separate potentials to evaluate
 structures concurrently.
 """
-struct DeepPotential{M <: EnergyModel, P, S, B, T}
+struct DeepPotential{M <: AbstractEnergyModel, P, S, B, T}
     model::M
     ps::P
     st::S
     backend::B
     skin::T
+    fparam::Any
+    aparam::Any
     cache::NeighborCache{T}
 end
 
-function DeepPotential(model::EnergyModel, ps, st; backend=nothing, skin::Real=1.0)
-    T = eltype(first(first(ps.fitting.nets)).weight)
+function DeepPotential(model::AbstractEnergyModel, ps, st; backend=nothing, skin::Real=1.0, fparam=nothing,
+                       aparam=nothing)
+    T = float_type(model, ps)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
-    return DeepPotential(model, ps, st, backend, T(skin), NeighborCache{T}())
+    return DeepPotential(model, ps, st, backend, T(skin), fparam, aparam, NeighborCache{T}())
 end
 
 DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
@@ -60,7 +65,7 @@ type_map(pot::DeepPotential) = pot.model.type_map
 cutoff(pot::DeepPotential) = cutoff(pot.model)
 
 function Base.show(io::IO, pot::DeepPotential)
-    print(io, "DeepPotential(", nameof(typeof(pot.model.descriptor)), ", type_map=",
+    print(io, "DeepPotential(", model_name(pot.model), ", type_map=",
           type_map(pot), ", rcut=", cutoff(pot), ")")
 end
 
@@ -90,31 +95,72 @@ function current_neighbors!(cache::NeighborCache{T}, x::AbstractMatrix, cell, rc
     return xT, cache.candidates
 end
 
-function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer})
+function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
+                 fparam=pot.fparam, aparam=pot.aparam)
     size(x, 1) == 3 || throw(DimensionMismatch("coordinates must be a 3 × natoms matrix"))
     length(types) == size(x, 2) || throw(DimensionMismatch("need one type per atom"))
     cell === nothing || size(cell) == (3, 3) || throw(DimensionMismatch("cell must be 3 × 3"))
     order = AtomOrder(types, ntypes(pot.model))
+    fp, ap = parameter_inputs(parameter_fitting(pot.model), fparam, aparam, order)
     specs = neighbor_specs(pot.model)
     nb = lock(pot.cache.lock) do
         xu, cand = current_neighbors!(pot.cache, x, cell, cutoff(pot), pot.skin)
-        pad_neighbors(specs, xu, cell, cand, order)
+        exclude_pairs!(pad_neighbors(specs, xu, cell, cand, order), order, pot.model.pair_excluded)
     end
     # Empty slots of mixed-type neighbor lists take the type of the first atom, as in
     # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).
     neighbor_types = ifelse.(nb.mask .> 0, order.types[nb.index], types[1])
-    ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types)
+    ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types, padding_type=types[1],
+           fparam=fp, aparam=ap)
     return nb, order, ctx
 end
 
+# The frame parameters (a vector, or nothing for the model's default) and the atomic
+# parameters (a matrix with a column per atom, in model order), checked against what the
+# fitting takes. `aparam` may also be a vector, deepmd-kit's flattened natoms × nap array.
+function parameter_inputs(::Nothing, fparam, aparam, order::AtomOrder)
+    fparam === nothing || throw(ArgumentError("the model takes no frame parameters"))
+    aparam === nothing || throw(ArgumentError("the model takes no atomic parameters"))
+    return nothing, nothing
+end
+
+function parameter_inputs(f::EnergyFitting, fparam, aparam, order::AtomOrder)
+    nat = length(order.perm)
+    fp = nothing
+    if f.numb_fparam > 0
+        fparam === nothing && f.default_fparam === nothing &&
+            throw(ArgumentError("the model takes $(f.numb_fparam) frame parameters; pass fparam"))
+        fparam === nothing || (fp = vec(collect(fparam)))
+        fp === nothing || length(fp) == f.numb_fparam ||
+            throw(DimensionMismatch("the model takes $(f.numb_fparam) frame parameters, not $(length(fp))"))
+    elseif fparam !== nothing
+        throw(ArgumentError("the model takes no frame parameters"))
+    end
+    ap = nothing
+    if input_aparam(f) > 0
+        aparam === nothing && throw(ArgumentError("the model takes $(f.numb_aparam) atomic parameters per atom; pass aparam"))
+        length(aparam) == f.numb_aparam * nat ||
+            throw(DimensionMismatch("the model takes $(f.numb_aparam) atomic parameters for each of $nat atoms, " *
+                                    "not $(length(aparam)) values"))
+        ap = reshape(collect(aparam), f.numb_aparam, nat)[:, order.perm]
+    elseif aparam !== nothing && f.numb_aparam == 0
+        throw(ArgumentError("the model takes no atomic parameters"))
+    end
+    return fp, ap
+end
+
 """
-    evaluate(pot, coords, cell, types; forces=true, atomic=false)
+    evaluate(pot, coords, cell, types; forces=true, atomic=false, fparam=pot.fparam, aparam=pot.aparam)
 
 Evaluate `pot` on one structure, in deepmd-kit's units (Å, eV):
 
 - `coords`: 3 × natoms positions;
 - `cell`: 3 × 3 matrix with the lattice vectors as columns, or `nothing` if nonperiodic;
-- `types`: each atom's 1-based index into the model's type map.
+- `types`: each atom's 1-based index into the model's type map;
+- `fparam`: for models with frame parameters, their values (a vector), or `nothing` for
+  the model's `default_fparam`;
+- `aparam`: for models with atomic parameters, a matrix with `numb_aparam` rows and one
+  column per atom (or a vector, for one parameter per atom).
 
 Returns `(; energy, forces, virial)` with forces 3 × natoms and the virial
 `W = Σ r ⊗ f` (3 × 3, not divided by the volume). With `atomic = true`, also
@@ -122,8 +168,8 @@ Returns `(; energy, forces, virial)` with forces 3 × natoms and the virial
 energies.
 """
 function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
-                  forces::Bool=true, atomic::Bool=false)
-    nb, order, ctx = prepare(pot, x, cell, types)
+                  forces::Bool=true, atomic::Bool=false, fparam=pot.fparam, aparam=pot.aparam)
+    nb, order, ctx = prepare(pot, x, cell, types; fparam, aparam)
     (; model, ps, st) = pot
     if !forces
         e = atom_energies(model, nb.D, ctx, ps, st)
@@ -213,11 +259,15 @@ with_force_units(F) = [SVector{3}(F[:, i]) * u"eV/Å" for i in axes(F, 2)]
 AtomsCalculators.energy_unit(::DeepPotential) = u"eV"
 AtomsCalculators.length_unit(::DeepPotential) = u"Å"
 
+# The frame and atomic parameters of a call (keywords fparam and aparam), or the potential's.
+call_params(pot::DeepPotential, kwargs) =
+    (; fparam=get(kwargs, :fparam, pot.fparam), aparam=get(kwargs, :aparam, pot.aparam))
+
 AtomsCalculators.potential_energy(sys::AbstractSystem, pot::DeepPotential; kwargs...) =
-    evaluate(sys, pot; forces=false).energy * u"eV"
+    evaluate(sys, pot; forces=false, call_params(pot, kwargs)...).energy * u"eV"
 
 AtomsCalculators.forces(sys::AbstractSystem, pot::DeepPotential; kwargs...) =
-    with_force_units(evaluate(sys, pot).forces)
+    with_force_units(evaluate(sys, pot; call_params(pot, kwargs)...).forces)
 
 # Adds to `f`, as the AtomsCalculators interface (and Molly) expects.
 function AtomsCalculators.forces!(f::AbstractVector, sys::AbstractSystem, pot::DeepPotential; kwargs...)
@@ -227,15 +277,15 @@ function AtomsCalculators.forces!(f::AbstractVector, sys::AbstractSystem, pot::D
 end
 
 AtomsCalculators.virial(sys::AbstractSystem, pot::DeepPotential; kwargs...) =
-    SMatrix{3, 3}(evaluate(sys, pot).virial) * u"eV"
+    SMatrix{3, 3}(evaluate(sys, pot; call_params(pot, kwargs)...).virial) * u"eV"
 
 function AtomsCalculators.energy_forces(sys::AbstractSystem, pot::DeepPotential; kwargs...)
-    r = evaluate(sys, pot)
+    r = evaluate(sys, pot; call_params(pot, kwargs)...)
     return (; energy=r.energy * u"eV", forces=with_force_units(r.forces))
 end
 
 function AtomsCalculators.energy_forces_virial(sys::AbstractSystem, pot::DeepPotential; kwargs...)
-    r = evaluate(sys, pot)
+    r = evaluate(sys, pot; call_params(pot, kwargs)...)
     return (; energy=r.energy * u"eV", forces=with_force_units(r.forces),
             virial=SMatrix{3, 3}(r.virial) * u"eV")
 end

@@ -1,16 +1,18 @@
-# Compressed embedding networks: deepmd-kit's model compression replaces each se_e2_a
-# embedding network, a function of one scalar, by piecewise quintic polynomials.
+# Compressed embedding networks: deepmd-kit's model compression replaces each embedding
+# network of se_e2_a, se_e2_r or se_e3, a function of one scalar, by piecewise quintic
+# polynomials.
 
 """
-    TabulatedNet(coefficients, lower, upper, xmax, stride0, stride1)
+    TabulatedNet(coefficients, lower, upper, xmax, stride0, stride1; xmin=lower)
 
 An embedding network tabulated by deepmd-kit's model compression. The input range is cut
-into intervals of width `stride0` from `lower` to `upper` and of width `stride1` from
-`upper` to `xmax`. On each interval every output is a quintic polynomial in the offset
-from the interval's start, with coefficients `coefficients[k, :, interval]`
-(out × 6 × nintervals, lowest order first).
+into intervals of width `stride1` from `xmin` to `lower` (se_e3's tables only), of width
+`stride0` from `lower` to `upper`, and of width `stride1` from `upper` to `xmax`. On each
+interval every output is a quintic polynomial in the offset from the interval's start,
+with coefficients `coefficients[k, :, interval]` (out × 6 × nintervals, lowest order
+first).
 
-Outside `[lower, xmax)` the outputs continue linearly from the table's ends, with
+Outside `[xmin, xmax)` the outputs continue linearly from the table's ends, with
 matching value and slope, as in deepmd-kit 3.2. Such inputs are far outside the training
 data: `lower` is below any neighbor's input, and inputs reach `xmax` only for neighbors
 several times closer than the closest pair in the training data.
@@ -19,20 +21,24 @@ No parameters: the tables are fixed.
 """
 struct TabulatedNet{T} <: LuxCore.AbstractLuxLayer
     coefficients::Array{T, 3}
-    lower::Float64     # the intervals are located in Float64 whatever the precision,
-    upper::Float64     # so that they are the ones deepmd-kit uses
+    xmin::Float64      # the intervals are located in Float64 whatever the precision,
+    lower::Float64     # so that they are the ones deepmd-kit uses
+    upper::Float64
     xmax::Float64
     stride0::Float64
     stride1::Float64
 end
 
 function TabulatedNet(coefficients::Array{T, 3}, lower::Real, upper::Real, xmax::Real,
-                      stride0::Real, stride1::Real) where {T}
+                      stride0::Real, stride1::Real; xmin::Real=lower) where {T}
     size(coefficients, 2) == 6 || throw(ArgumentError("tables must hold 6 coefficients per output"))
-    n = floor(Int, (upper - lower) / stride0) + floor(Int, (xmax - upper) / stride1)
-    size(coefficients, 3) == n ||
+    # deepmd-kit counts the intervals of each part as here, though its se_e3 tables can hold
+    # one more (when a part's length is not a multiple of its stride).
+    n = floor(Int, (lower - xmin) / stride1) + floor(Int, (upper - lower) / stride0) +
+        floor(Int, (xmax - upper) / stride1)
+    n <= size(coefficients, 3) <= n + 1 ||
         throw(ArgumentError("table has $(size(coefficients, 3)) intervals; its range and strides give $n"))
-    return TabulatedNet{T}(coefficients, Float64(lower), Float64(upper), Float64(xmax),
+    return TabulatedNet{T}(coefficients, Float64(xmin), Float64(lower), Float64(upper), Float64(xmax),
                            Float64(stride0), Float64(stride1))
 end
 
@@ -56,17 +62,23 @@ primal(x::ForwardDiff.Dual) = primal(ForwardDiff.value(x))
 @inline function locate(net::TabulatedNet, x)
     xp = primal(x)
     n = size(net.coefficients, 3)
-    n0 = floor(Int, (net.upper - net.lower) / net.stride0)
-    if xp < net.lower
-        return 1, zero(x), x - oftype(xp, net.lower)
+    nlow = floor(Int, (net.lower - net.xmin) / net.stride1)
+    n0 = nlow + floor(Int, (net.upper - net.lower) / net.stride0)
+    if xp < net.xmin
+        return 1, zero(x), x - oftype(xp, net.xmin)
+    elseif xp < net.lower
+        k = clamp(floor(Int, (xp - net.xmin) / net.stride1), 0, n - 1)
+        return k + 1, x - oftype(xp, k * net.stride1 + net.xmin), zero(x)
     elseif xp < net.upper
-        k = clamp(floor(Int, (xp - net.lower) / net.stride0), 0, n - 1)
-        return k + 1, x - oftype(xp, k * net.stride0 + net.lower), zero(x)
+        k = clamp(nlow + floor(Int, (xp - net.lower) / net.stride0), 0, n - 1)
+        return k + 1, x - oftype(xp, (k - nlow) * net.stride0 + net.lower), zero(x)
     elseif xp < net.xmax
         k = clamp(n0 + floor(Int, (xp - net.upper) / net.stride1), 0, n - 1)
         return k + 1, x - oftype(xp, (k - n0) * net.stride1 + net.upper), zero(x)
     else
-        return n, zero(x) + oftype(xp, net.xmax - ((n - 1 - n0) * net.stride1 + net.upper)),
+        # deepmd-kit's last interval: the one holding the largest number below xmax.
+        k = clamp(n0 + floor(Int, (prevfloat(net.xmax) - net.upper) / net.stride1), 0, n - 1)
+        return k + 1, zero(x) + oftype(xp, net.xmax - ((k - n0) * net.stride1 + net.upper)),
                x - oftype(xp, net.xmax)
     end
 end
@@ -230,6 +242,11 @@ function build_tabulated(data::AbstractDict, ::Type{T}) where {T}
     size(table, 1) % 6 == 0 || throw(ArgumentError("table rows must hold 6 coefficients per output"))
     coefficients = permutedims(reshape(Array{T}(table), 6, :, size(table, 2)), (2, 1, 3))
     net = TabulatedNet(coefficients, data["lower"], data["upper"], data["xmax"],
-                       data["stride0"], data["stride1"])
+                       data["stride0"], data["stride1"]; xmin=get(data, "xmin", data["lower"]))
     return net, NamedTuple()
+end
+
+# For descriptors that keep the outputs (se_e2_r, se_e3).
+function net_with_pullback(net::TabulatedNet, x::Matrix{<:CPUFloat}, ps)
+    return tabulate(net, x), Δy -> (tabulate_pullback(net, x, Δy), ChainRulesCore.NoTangent())
 end

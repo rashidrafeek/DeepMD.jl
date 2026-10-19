@@ -8,13 +8,19 @@ TensorFlow frozen models (`.pb`, compressed or not) and evaluates them through t
 is needed at run time. For the Python-backed wrapper, see
 [DeepMD.jl](https://github.com/rashidrafeek/DeepMD.jl).
 
-**Status:** inference with energy fitting (including `atom_ener`, from `.dp` files) and
-these descriptors:
+**Status:** inference with deepmd-kit's energy models:
 
-- `se_e2_a`, with `type_one_side` either way, compressed or not;
-- DPA-1 (`dpa1`, also called `se_atten`) and `se_atten_v2`, with type embeddings and
-  attention layers, not compressed. From TensorFlow graphs, `se_atten` in its default
-  `concat` mode without `smooth_type_embedding`.
+- descriptors `se_e2_a` (with `type_one_side` either way, compressed or not), `se_e2_r`
+  and `se_e3` (also compressed, from TensorFlow), `se_e3_tebd`, DPA-1 (`dpa1`, also
+  called `se_atten`) and `se_atten_v2`, not compressed, and `hybrid` combinations of
+  them. From TensorFlow graphs, `se_atten` in its default `concat` mode without
+  `smooth_type_embedding`. Not yet: the message-passing descriptors DPA-2 and DPA-3;
+- energy fitting, with `atom_ener`, frame and atomic parameters (`fparam`, `aparam`,
+  with `default_fparam`) and the case embedding of multi-task models;
+- type exclusions: a descriptor's `exclude_types`, a model's `pair_exclude_types` and
+  `atom_exclude_types`, and a fitting's `exclude_types`;
+- DP+ZBL (`use_srtab`), deepmd-kit's linear combinations of models (`linear_ener`) and
+  tabulated pair potentials (`pairtab`).
 
 Results match deepmd-kit to about 1e-14 in Float64. The exception is TensorFlow
 `se_atten` models with neighbors within about 0.02 Å of the cutoff: there deepmd-kit's
@@ -47,6 +53,9 @@ The Molly interface loads with `using Molly`.
   dp convert-backend model.pth model.dp
   ```
 
+  In DP+ZBL and other linear models, each model's energy includes its own output bias,
+  as in deepmd-kit's PyTorch backend; deepmd-kit 3.2's NumPy backend leaves those out.
+
 - **`.pb`**: TensorFlow frozen models, read directly (no TensorFlow needed), including
   models compressed with `dp compress`. Their embedding networks are tables, which
   DeepMDMolly evaluates as deepmd-kit does. The graph must embed its training script,
@@ -59,6 +68,15 @@ The Molly interface loads with `using Molly`.
   --init-frz-model` with another `sel`) are read too; as in deepmd-kit, their descriptor
   is still divided by the original number of neighbor slots, which deepmd-kit's other
   backends cannot represent.
+
+  A few TensorFlow models evaluate differently in deepmd-kit's other backends, so their
+  trees are DeepMDMolly's own: `se_e2_r` with one network per pair of types (deepmd-kit's
+  PyTorch backend only has one per neighbor type) and DP+ZBL, whose pair table takes the
+  descriptor's neighbor list. TensorFlow's DP+ZBL splits each pair's virial from the table
+  between its two atoms; DeepMDMolly gives it to the neighbor, as for the network, so
+  per-atom virials differ while their sum agrees. With `exclude_types`, TensorFlow empties
+  the whole section of an excluded neighbor type, empty slots included, where the other
+  backends only remove real neighbors; this matters when `davg` is not zero.
 
   deepmd-kit's backends select neighbors differently when an atom has more neighbors of
   one type than `sel` allows. TensorFlow then still fills the other types' slots with
@@ -117,6 +135,11 @@ This mirrors deepmd-kit's `DeepPot.eval`, in Å and eV. `coords` is 3 × natoms,
 the lattice vectors as columns (or is `nothing`), and `types` are 1-based indices into the
 type map. It returns the energy, forces, virial, and with `atomic = true` per-atom
 energies and virials.
+
+Models with frame or atomic parameters take them as `fparam` (a vector) and `aparam` (one
+column per atom): `evaluate(pot, coords, cell, types; fparam, aparam)`. The AtomsCalculators
+functions take the same keywords, and `DeepPotential(path; fparam, aparam)` sets them for
+calls without them, such as Molly's. Without `fparam`, a model's `default_fparam` is used.
 
 Virials follow Molly and AtomsCalculators, `W = Σ r ⊗ f`. deepmd-kit stores the
 transpose: the total virial is symmetric, but per-atom virials are not.

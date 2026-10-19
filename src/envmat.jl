@@ -94,3 +94,67 @@ function env_matrix_pullback(ΔR::Array{T, 3}, D::Array{T, 3}, mask::AbstractMat
     end
     return ΔD
 end
+
+# Type exclusions: deepmd-kit's `exclude_types` (of a descriptor) and `pair_exclude_types`
+# (of a model) list pairs of 0-based types whose interactions are removed, in either order.
+
+"""
+    exclusion_matrix(pairs, ntypes) -> Matrix{Bool}
+
+`excluded[ti, tj]` for 1-based types, from deepmd-kit's list of 0-based type pairs.
+"""
+function exclusion_matrix(pairs, ntypes::Integer)
+    excluded = fill(false, ntypes, ntypes)
+    for pair in something(pairs, [])
+        length(pair) == 2 || throw(ArgumentError("exclusions must be pairs of types, got $pair"))
+        ti, tj = Int(pair[1]) + 1, Int(pair[2]) + 1
+        (1 <= ti <= ntypes && 1 <= tj <= ntypes) || throw(ArgumentError("excluded pair $pair has no such type"))
+        excluded[ti, tj] = excluded[tj, ti] = true
+    end
+    return excluded
+end
+
+"""
+    pair_keep(excluded, ctx, T) -> Array{T, 3}
+
+1 × nnei × natoms: 0 for real neighbors whose pair of types is excluded, 1 elsewhere
+(padding included, as in deepmd-kit).
+"""
+function pair_keep(excluded::AbstractMatrix{Bool}, ctx, ::Type{T}) where {T}
+    keep = [T(!(ctx.mask[k, i] > 0 && excluded[ctx.types[i], ctx.neighbor_types[k, i]]))
+            for k in axes(ctx.mask, 1), i in axes(ctx.mask, 2)]
+    return reshape(keep, 1, size(keep)...)
+end
+ChainRulesCore.@non_differentiable pair_keep(::Any, ::Any, ::Any)
+
+"""
+    section_keep(excluded, sel, ctx, T) -> Array{T, 3}
+
+As [`pair_keep`](@ref) for deepmd-kit's TensorFlow descriptors, which mask whole sections:
+0 for every slot of the neighbor types excluded with the atom's type, padding included.
+"""
+function section_keep(excluded::AbstractMatrix{Bool}, sel, ctx, ::Type{T}) where {T}
+    slot_types = reduce(vcat, [fill(t, n) for (t, n) in enumerate(sel)])
+    keep = [T(!excluded[ctx.types[i], slot_types[k]]) for k in eachindex(slot_types), i in axes(ctx.mask, 2)]
+    return reshape(keep, 1, size(keep)...)
+end
+ChainRulesCore.@non_differentiable section_keep(::Any, ::Any, ::Any, ::Any)
+
+"""
+    atom_exclusions(types, ntypes) -> Vector{Bool}
+
+`excluded[t]` for 1-based types, from deepmd-kit's list of 0-based types.
+"""
+function atom_exclusions(types, ntypes::Integer)
+    excluded = fill(false, ntypes)
+    for t in something(types, [])
+        0 <= t < ntypes || throw(ArgumentError("excluded type $t does not exist"))
+        excluded[Int(t) + 1] = true
+    end
+    return excluded
+end
+
+# Per-atom values `e` with zeros for the atoms of excluded types.
+exclude_atoms(excluded::AbstractVector{Bool}, e, types) = any(excluded) ? e .* atom_keep(excluded, types, eltype(e)) : e
+atom_keep(excluded, types, ::Type{T}) where {T} = T[!excluded[t] for t in types]
+ChainRulesCore.@non_differentiable atom_keep(::Any, ::Any, ::Any)

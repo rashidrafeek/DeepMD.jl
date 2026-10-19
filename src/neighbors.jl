@@ -9,15 +9,15 @@
 # lattice vectors, or `nothing` for a nonperiodic system.
 
 """
-    NeighborSpec(rcut, sel, mixed_types, per_type=false)
+    NeighborSpec(rcut, sel, mixed_types, per_type=false, nearest=sum(sel))
 
 One padded neighbor list a descriptor needs. With `mixed_types = false`, slots are split
 into sections of `sel[t]` slots for neighbors of type `t`; otherwise there are `sum(sel)`
 slots for neighbors of any type. Within that, neighbors are sorted by distance.
 
 The sections differ between deepmd-kit's backends when an atom has more neighbors of some
-type than `sel` allows. Its PyTorch and NumPy backends take the nearest `sum(sel)`
-neighbors of any type and sort those into the sections, so a type can get fewer than
+type than `sel` allows. Its PyTorch and NumPy backends take the `nearest` neighbors of any
+type (normally `sum(sel)`) and sort those into the sections, so a type can get fewer than
 `sel[t]` neighbors although more are within `rcut`. Its TensorFlow backend, and
 `per_type`, fill each section with the nearest `sel[t]` neighbors of that type.
 """
@@ -26,15 +26,18 @@ struct NeighborSpec
     sel::Vector{Int}
     mixed_types::Bool
     per_type::Bool
+    nearest::Int
 end
 
-NeighborSpec(rcut, sel, mixed_types) = NeighborSpec(rcut, sel, mixed_types, false)
+NeighborSpec(rcut, sel, mixed_types, per_type=false) = NeighborSpec(rcut, sel, mixed_types, per_type, sum(sel))
 
 nslots(spec::NeighborSpec) = sum(spec.sel)
 
 Base.:(==)(a::NeighborSpec, b::NeighborSpec) =
-    a.rcut == b.rcut && a.sel == b.sel && a.mixed_types == b.mixed_types && a.per_type == b.per_type
-Base.hash(s::NeighborSpec, h::UInt) = hash((s.rcut, s.sel, s.mixed_types, s.per_type), hash(NeighborSpec, h))
+    a.rcut == b.rcut && a.sel == b.sel && a.mixed_types == b.mixed_types && a.per_type == b.per_type &&
+    a.nearest == b.nearest
+Base.hash(s::NeighborSpec, h::UInt) =
+    hash((s.rcut, s.sel, s.mixed_types, s.per_type, s.nearest), hash(NeighborSpec, h))
 
 """
     Candidates
@@ -250,9 +253,9 @@ end
     pad_neighbors(specs, x, cell, candidates, order) -> PaddedNeighbors
 
 Fill each spec's slots the way deepmd-kit does: neighbors within `rcut` sorted by
-distance, the nearest `sum(sel)` kept, and then, unless `mixed_types`, the first `sel[t]`
-of each type `t` placed in that type's section. With `per_type`, all neighbors within
-`rcut` are candidates for the sections, not only the nearest `sum(sel)`.
+distance, the nearest `sum(sel)` kept (or `nearest`), and then, unless `mixed_types`, the
+first `sel[t]` of each type `t` placed in that type's section. With `per_type`, all
+neighbors within `rcut` are candidates for the sections.
 """
 function pad_neighbors(specs, x::AbstractMatrix{T}, cell, cand::Candidates, order::AtomOrder) where {T}
     nat = size(x, 2)
@@ -291,15 +294,13 @@ function fill_slots!(D, index, mask, specs, pos::Vector{SVector{3, T}}, C, cand,
         end
         sort!(found; lt=nearer, alg=QuickSort)
         for (k, spec) in enumerate(specs)
-            nsel = nslots(spec)
             kept = 0
             fill!(filled, 0)
+            nearest = spec.mixed_types ? nslots(spec) : spec.per_type ? length(found) : spec.nearest
             for (r, j, d) in found
                 r > spec.rcut && break
-                if spec.mixed_types || !spec.per_type
-                    kept == nsel && break
-                    kept += 1
-                end
+                kept == nearest && break
+                kept += 1
                 if spec.mixed_types
                     slot = before[k] + kept
                 else
@@ -315,4 +316,22 @@ function fill_slots!(D, index, mask, specs, pos::Vector{SVector{3, T}}, C, cand,
         end
     end
     return nothing
+end
+
+"""
+    exclude_pairs!(nb, order, excluded) -> nb
+
+Empty the slots of neighbors whose pair of types is excluded (`excluded[ti, tj]`), as
+deepmd-kit does for a model's `pair_exclude_types`: after the slots are filled, so the
+other neighbors keep theirs.
+"""
+function exclude_pairs!(nb::PaddedNeighbors, order::AtomOrder, excluded::AbstractMatrix{Bool})
+    any(excluded) || return nb
+    for s in axes(nb.index, 2), k in axes(nb.index, 1)
+        (iszero(nb.mask[k, s]) || !excluded[order.types[s], order.types[nb.index[k, s]]]) && continue
+        nb.mask[k, s] = 0
+        nb.index[k, s] = s
+        nb.D[:, k, s] .= 0
+    end
+    return nb
 end

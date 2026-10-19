@@ -23,7 +23,8 @@ energy_at(pot, x, cell, types) = evaluate(pot, x, cell, types; forces=false).ene
         Em = energy_at(pot, (I - ε) * x, (I - ε) * cell, types)
         W_fd[b, a] = -(Ep - Em) / 2h
     end
-    @test r.virial ≈ W_fd atol = 1e-8
+    # The difference quotient's error grows with the energy, hundreds of eV with a ZBL table.
+    @test r.virial ≈ W_fd atol = 1e-8 rtol = 1e-8
 end
 
 @testset "AD backends agree with the built-in derivatives" begin

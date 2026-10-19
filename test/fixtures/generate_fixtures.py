@@ -14,6 +14,7 @@ dpmodel energy is stored as a second reference.
 
 import datetime
 import json
+import os
 import tempfile
 from itertools import product
 from pathlib import Path
@@ -48,9 +49,7 @@ DPA1 = {
     "tebd_input_mode": "concat", "smooth_type_embedding": False, "resnet_dt": True,
     "seed": 5,
 }
-MODELS = {
-    "se_e2_a": SE_E2_A,
-    "se_e2_a_two_side": {**SE_E2_A, "type_one_side": False, "seed": 2},
+MODELS_BASE = {
     "se_e2_r": {
         "type": "se_e2_r", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL,
         "neuron": EMBED, "resnet_dt": True, "seed": 3,
@@ -59,6 +58,12 @@ MODELS = {
         "type": "se_e3", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL,
         "neuron": [4, 8, 16], "resnet_dt": True, "seed": 4,
     },
+}
+MODELS = {
+    "se_e2_a": SE_E2_A,
+    "se_e2_a_two_side": {**SE_E2_A, "type_one_side": False, "seed": 2},
+    "se_e2_r": MODELS_BASE["se_e2_r"],
+    "se_e3": MODELS_BASE["se_e3"],
     "dpa1": DPA1,
     "se_atten_v2": {
         "type": "se_atten_v2", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL_MIXED,
@@ -78,13 +83,77 @@ MODELS = {
     },
     "se_e2_a_atom_ener": {**SE_E2_A, "seed": 9},
     "dpa1_atom_ener": {**DPA1, "seed": 10},
+    # Type exclusions, in the descriptor (exclude_types), the model (pair_exclude_types,
+    # atom_exclude_types, in MODEL_OPTIONS) and the fitting (FITTINGS).
+    "se_e2_a_exclude": {**SE_E2_A, "type_one_side": False, "exclude_types": [[0, 1]], "seed": 12},
+    "se_e2_r_exclude": {**MODELS_BASE["se_e2_r"], "exclude_types": [[1, 1]], "seed": 13},
+    "se_e3_exclude": {**MODELS_BASE["se_e3"], "exclude_types": [[0, 2]], "seed": 14},
+    "dpa1_exclude": {**DPA1, "exclude_types": [[0, 1]], "seed": 15},
+    # Frame and atomic parameters (FITTINGS), given in each structure's results (PARAMS).
+    "se_e2_a_fparam": {**SE_E2_A, "seed": 18},
+    "dpa1_default_fparam": {**DPA1, "seed": 19},
+    # Three-body with type embeddings; nonzero davg makes the empty slots matter.
+    "se_e3_tebd": {
+        "type": "se_e3_tebd", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL_MIXED, "neuron": [2, 4, 8],
+        "tebd_dim": 4, "tebd_input_mode": "concat", "set_davg_zero": False, "resnet_dt": True, "seed": 20,
+    },
+    "se_e3_tebd_strip": {
+        "type": "se_e3_tebd", "rcut": RCUT, "rcut_smth": RCUT_SMTH, "sel": SEL_MIXED, "neuron": [2, 4, 8],
+        "tebd_dim": 4, "tebd_input_mode": "strip", "smooth": True, "set_davg_zero": False, "resnet_dt": True,
+        "exclude_types": [[1, 2]], "seed": 21,
+    },
 }
 # With atom_ener, deepmd-kit subtracts the fitting network's output for a zero descriptor:
 # for the types given an energy (here O and C), or for all types with mixed types.
 FITTINGS = {
     "se_e2_a_atom_ener": {**FITTING, "atom_ener": [1.0, None, -0.5]},
     "dpa1_atom_ener": {**FITTING, "atom_ener": [None, 0.3, None]},
+    "se_e2_r_exclude": {**FITTING, "exclude_types": [1]},
+    # With atom_ener, the vacuum contribution's input keeps the parameters. A case embedding
+    # (of multi-task models) follows them.
+    "se_e2_a_fparam": {**FITTING, "numb_fparam": 2, "numb_aparam": 3, "dim_case_embd": 2,
+                       "atom_ener": [0.5, None, None]},
+    # Evaluated without fparam, so with the default.
+    "dpa1_default_fparam": {**FITTING, "numb_fparam": 2, "default_fparam": [0.3, -0.2]},
 }
+# The models whose evaluations get random frame and atomic parameters.
+PARAMS = {"se_e2_a_fparam": (2, 3)}
+MODEL_OPTIONS = {
+    "se_e2_a_exclude": {"pair_exclude_types": [[2, 2]], "atom_exclude_types": [2]},
+    "dpa1_exclude": {"pair_exclude_types": [[1, 2]]},
+}
+# Models that combine a learned model with a pair table (ZBL_TABLE, written by zbl_table):
+# DP+ZBL, which switches to the table for close neighbors, and a linear combination with
+# fixed weights. deepmd-kit only combines descriptors with mixed types.
+ZBL_TABLE = "zbl_table.txt"
+COMBINED = {
+    "dpa1_zbl": {
+        "type_map": TYPE_MAP, "use_srtab": ZBL_TABLE, "smin_alpha": 0.1, "sw_rmin": 1.0, "sw_rmax": 1.6,
+        "descriptor": {**DPA1, "seed": 16}, "fitting_net": FITTING,
+    },
+    "dpa1_linear": {
+        "type_map": TYPE_MAP, "type": "linear_ener", "weights": [0.7, 0.3],
+        "models": [
+            {"type_map": TYPE_MAP, "descriptor": {**DPA1, "seed": 17}, "fitting_net": FITTING},
+            {"type": "pairtab", "tab_file": ZBL_TABLE, "rcut": RCUT, "sel": SEL_MIXED},
+        ],
+    },
+}
+
+
+def zbl_table(path):
+    """Write the ZBL screened nuclear repulsion of O, H and C (in eV) as a deepmd-kit pair
+    table: distance, then one column per pair of types (O-O, O-H, O-C, H-H, H-C, C-C)."""
+    z = [8, 1, 6]
+    r = np.arange(0.01, RCUT + 1e-9, 0.01)
+    columns = [r]
+    for i in range(len(z)):
+        for j in range(i, len(z)):
+            x = r * (z[i] ** 0.23 + z[j] ** 0.23) / 0.46850
+            screening = (0.18175 * np.exp(-3.19980 * x) + 0.50986 * np.exp(-0.94229 * x)
+                         + 0.28022 * np.exp(-0.40290 * x) + 0.02817 * np.exp(-0.20162 * x))
+            columns.append(14.399645 * z[i] * z[j] / r * screening)
+    np.savetxt(path, np.column_stack(columns))
 
 
 def min_image_distance(d, cell):
@@ -199,9 +268,12 @@ def set_statistics(rng, node, sel=None):
         std[..., 1:] = rng.uniform(0.3, 1.2, size=(ntypes, len(sections), 1))
         variables["davg"] = np.repeat(avg, sections, axis=1).astype(variables["davg"].dtype)
         variables["dstd"] = np.repeat(std, sections, axis=1).astype(variables["dstd"].dtype)
-    for key in ("bias_atom_e", "out_bias"):
+    for key in ("bias_atom_e", "out_bias", "fparam_avg", "aparam_avg", "case_embd"):
         if key in variables and variables[key] is not None:
             variables[key] = rng.normal(scale=0.5, size=variables[key].shape).astype(variables[key].dtype)
+    for key in ("fparam_inv_std", "aparam_inv_std"):
+        if key in variables and variables[key] is not None:
+            variables[key] = rng.uniform(0.5, 2.0, size=variables[key].shape).astype(variables[key].dtype)
     for key, value in node.items():
         if key != "@variables":
             set_statistics(rng, value, sel)
@@ -231,12 +303,13 @@ class FreshPot:
         return DeepPot(self.path).eval(*args, **kwargs)
 
 
-def evaluate(pot, cfg):
+def evaluate(pot, cfg, params=None):
     cell = None if cfg["cell"] is None else cfg["cell"].reshape(1, 9)
-    return pot.eval(cfg["coord"].reshape(1, -1), cell, cfg["atype"], atomic=True)
+    kw = {} if params is None else {"fparam": params[0].reshape(1, -1), "aparam": params[1].reshape(1, -1)}
+    return pot.eval(cfg["coord"].reshape(1, -1), cell, cfg["atype"], atomic=True, **kw)
 
 
-def check_forces(pot, cfg, force, rng, h=1e-5):
+def check_forces(pot, cfg, force, rng, params=None, h=1e-5):
     """Central differences on a few coordinates, to confirm the reference."""
     worst = 0.0
     for _ in range(3):
@@ -245,7 +318,7 @@ def check_forces(pot, cfg, force, rng, h=1e-5):
         for sign in (1, -1):
             moved = dict(cfg, coord=cfg["coord"].copy())
             moved["coord"][i, k] += sign * h
-            energies.append(evaluate(pot, moved)[0].item())
+            energies.append(evaluate(pot, moved, params)[0].item())
         worst = max(worst, abs(-(energies[0] - energies[1]) / (2 * h) - force[i, k]))
     return worst
 
@@ -285,11 +358,25 @@ def main():
             group.attrs["description"] = cfg["description"]
             group.attrs["max_neighbors_per_type"] = cfg["max_neighbors"]
 
-        for model_name, descriptor in MODELS.items():
-            config = {"type_map": TYPE_MAP, "descriptor": descriptor,
-                      "fitting_net": FITTINGS.get(model_name, FITTING)}
-            model = get_model(json.loads(json.dumps(config)))
+        zbl_table(Path(tmp) / ZBL_TABLE)
+        configs_all = {
+            name: {"type_map": TYPE_MAP, "descriptor": descriptor,
+                   "fitting_net": FITTINGS.get(name, FITTING), **MODEL_OPTIONS.get(name, {})}
+            for name, descriptor in MODELS.items()
+        } | COMBINED
+        for model_name, config in configs_all.items():
+            # The pair table is read from the temporary directory.
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                model = get_model(json.loads(json.dumps(config)))
+            finally:
+                os.chdir(cwd)
             serialized = model.serialize()
+            # deepmd-kit 3.2 writes linear models as "linear", which its PyTorch backend
+            # only reads as "linear_ener".
+            if serialized["type"] == "linear":
+                serialized["type"] = "linear_ener"
             set_statistics(rng, serialized)
             dp_path = HERE / "models" / f"{model_name}.dp"
             save_dp_model(str(dp_path), {
@@ -297,8 +384,10 @@ def main():
             })
             pth_path = Path(tmp) / f"{model_name}.pth"
             deserialize_to_file(str(pth_path), load_dp_model(str(dp_path)))
-            pot_dp = DeepPot(str(dp_path))
-            pot_pt = (FreshPot if "atom_ener" in config["fitting_net"] else DeepPot)(str(pth_path))
+            # deepmd-kit 3.2's NumPy backend evaluates combined models differently from its
+            # PyTorch backend (it leaves out each model's own output bias) or not at all.
+            pot_dp = None if model_name in COMBINED else DeepPot(str(dp_path))
+            pot_pt = (FreshPot if "atom_ener" in config.get("fitting_net", {}) else DeepPot)(str(pth_path))
 
             group = out.create_group(f"models/{model_name}")
             group.attrs["file"] = f"models/{model_name}.dp"
@@ -307,12 +396,19 @@ def main():
             for path, shape in variable_paths(serialized):
                 print(f"    {path} {shape}")
             for name, cfg in configs.items():
-                e, f, v, ae, av = evaluate(pot_pt, cfg)
-                e_dp = evaluate(pot_dp, cfg)[0].item()
-                fd_error = check_forces(pot_pt, cfg, f[0], rng)
+                params = None
+                if model_name in PARAMS:
+                    nfp, nap = PARAMS[model_name]
+                    params = (rng.normal(size=nfp), rng.normal(size=(len(cfg["atype"]), nap)))
+                e, f, v, ae, av = evaluate(pot_pt, cfg, params)
+                e_dp = np.nan if pot_dp is None else evaluate(pot_dp, cfg, params)[0].item()
+                fd_error = check_forces(pot_pt, cfg, f[0], rng, params)
                 result = group.create_group(name)
+                if params is not None:
+                    result["fparam"], result["aparam"] = params
                 result["energy"] = e.item()
-                result["energy_dpmodel"] = e_dp
+                if pot_dp is not None:
+                    result["energy_dpmodel"] = e_dp
                 result["force"] = f[0]
                 result["virial"] = v.reshape(3, 3)
                 result["atom_energy"] = ae.reshape(-1)

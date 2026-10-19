@@ -180,10 +180,15 @@ Read a deepmd-kit TensorFlow frozen model (`.pb`) into the serialized model tree
 [`read_dp`](@ref) gives for a `.dp` file. Energy models with these descriptors are
 supported:
 
-- `se_e2_a`, including compressed models (`dp compress`), whose embedding networks are
-  tables;
-- `se_atten` (DPA-1) with `tebd_input_mode = "concat"`, without `smooth_type_embedding`
-  or `attn_mask`, and not compressed.
+- `se_e2_a`, `se_e2_r` and `se_e3`, including compressed models (`dp compress`), whose
+  embedding networks are tables, and with `exclude_types` (except `se_e3`);
+- `hybrid` combinations of those;
+- `se_atten` (DPA-1) with `tebd_input_mode = "concat"`, without `smooth_type_embedding`,
+  `attn_mask` or `exclude_types`, and not compressed.
+
+Models may have frame and atomic parameters, and DP+ZBL models (`use_srtab`) are read as
+deepmd-kit's other backends represent them, a linear model of the network and the pair
+table.
 
 The graph must hold its training input, as models frozen by deepmd-kit 2.2 and 3.x do.
 
@@ -197,7 +202,10 @@ other backends (it gives empty neighbor slots a zero type embedding, and floors 
 norms at 1e-12 when normalizing), which the tree marks with `"tensorflow" => true`. So
 does the tree of a model whose `sel` was changed after training (`dp train
 --init-frz-model` with another `sel`): it keeps the `original_sel` that deepmd-kit still
-divides the descriptor by.
+divides the descriptor by. Also DeepMDMolly's own: the trees of se_e2_r models with one
+network per pair of types (`type_one_side = false`), which deepmd-kit's PyTorch backend
+evaluates differently (it has one network per neighbor type only), and of DP+ZBL models, whose pair table
+takes the descriptor's neighbors, selected per type.
 """
 function read_pb(path::AbstractString)
     g = TFGraph(path)
@@ -216,7 +224,7 @@ end
 function tf_model_tree(g::TFGraph, model::AbstractDict)
     kind = hasconstant(g, "model_attr/model_type") ? constant(g, "model_attr/model_type") : "?"
     kind == "ener" || throw(ArgumentError("TensorFlow model type \"$kind\" is not supported; only energy models are"))
-    for key in ("use_srtab", "spin", "modifier")
+    for key in ("spin", "modifier")
         get(model, key, nothing) === nothing ||
             throw(ArgumentError("TensorFlow models with $key are not supported"))
     end
@@ -224,23 +232,50 @@ function tf_model_tree(g::TFGraph, model::AbstractDict)
     ntypes = Int(constant(g, "descrpt_attr/ntypes"))
     length(type_map) == ntypes || throw(ArgumentError("type map $type_map does not have $ntypes types"))
     d = model["descriptor"]
-    kind = get(d, "type", "?")
-    if kind in ("se_e2_a", "se_a")
-        descriptor = tf_se_e2_a_tree(g, d, ntypes)
-        fitting = tf_energy_fitting_tree(g, model["fitting_net"], ntypes, false)
-    elseif kind in ("se_atten", "dpa1")
-        descriptor = tf_se_atten_tree(g, d, get(model, "type_embedding", Dict{String, Any}()), ntypes)
-        # One fitting network for all types, on the descriptor and the atom's type embedding.
-        fitting = tf_energy_fitting_tree(g, model["fitting_net"], ntypes, true)
-    else
-        throw(ArgumentError("descriptor \"$kind\" in TensorFlow models is not supported yet; supported: se_e2_a, se_atten"))
-    end
-    descriptor["type_map"] = fitting["type_map"] = type_map
-    return Dict{String, Any}(
+    descriptor = tf_descriptor_tree(g, d, get(model, "type_embedding", Dict{String, Any}()), ntypes, "")
+    # se_atten has one fitting network for all types, on the descriptor and the atom's type
+    # embedding.
+    fitting = tf_energy_fitting_tree(g, model["fitting_net"], ntypes, get(d, "type", "?") in ("se_atten", "dpa1"))
+    set_type_map!(descriptor, type_map)
+    fitting["type_map"] = type_map
+    # deepmd-kit 3 graphs add an output bias, and scale by out_std, after the fitting (in
+    # the scope model_attr/model_attr).
+    bias_name, std_name = "model_attr/model_attr/t_out_bias", "model_attr/model_attr/t_out_std"
+    out_bias = hasconstant(g, bias_name) ? constant(g, bias_name) : zeros(1, ntypes, 1)
+    hasconstant(g, std_name) && any(!=(1), constant(g, std_name)) &&
+        throw(ArgumentError("TensorFlow models with out_std other than 1 are not supported"))
+    standard = Dict{String, Any}(
         "@class" => "Model", "type" => "standard", "@version" => 2, "type_map" => type_map,
         "atom_exclude_types" => Any[], "pair_exclude_types" => Any[], "rcond" => nothing,
         "preset_out_bias" => nothing, "descriptor" => descriptor, "fitting" => fitting,
-        "@variables" => Dict{String, Any}("out_bias" => zeros(1, ntypes, 1), "out_std" => ones(1, ntypes, 1)))
+        "@variables" => Dict{String, Any}("out_bias" => reshape(out_bias, 1, ntypes, 1), "out_std" => ones(1, ntypes, 1)))
+    get(model, "use_srtab", nothing) === nothing && return standard
+    return tf_zbl_tree(g, model, standard)
+end
+
+# DP+ZBL (use_srtab): the pair table t_tab_info and t_tab_data, evaluated on the
+# descriptor's neighbor list, with the fitting's bias_atom_e added unless srtab_add_bias
+# is false. As in deepmd-kit's other backends, the energy is (1 - w) E_DP + w E_table;
+# TensorFlow's switch takes sw_rmin, sw_rmax and smin_alpha in single precision.
+function tf_zbl_tree(g::TFGraph, model::AbstractDict, standard::AbstractDict)
+    descriptor = standard["descriptor"]
+    descriptor["type"] in ("se_e2_a", "se_r", "se_e3") ||
+        throw(ArgumentError("TensorFlow DP+ZBL models with a $(descriptor["type"]) descriptor are not supported"))
+    type_map = standard["type_map"]
+    ntypes = length(type_map)
+    bias = get(model, "srtab_add_bias", true) ? standard["fitting"]["@variables"]["bias_atom_e"] : zeros(1, ntypes)
+    zeros_bias = Dict{String, Any}("out_bias" => zeros(1, ntypes, 1), "out_std" => ones(1, ntypes, 1))
+    pairtab = Dict{String, Any}(
+        "@class" => "Model", "type" => "pairtab", "tensorflow" => true, "type_map" => type_map,
+        "rcut" => descriptor["rcut"], "sel" => descriptor["sel"],
+        "tab" => Dict{String, Any}("@variables" => Dict{String, Any}(
+            "tab_info" => constant(g, "model_attr/t_tab_info"), "tab_data" => constant(g, "model_attr/t_tab_data"))),
+        "@variables" => Dict{String, Any}("out_bias" => reshape(bias, 1, ntypes, 1), "out_std" => ones(1, ntypes, 1)))
+    return Dict{String, Any}(
+        "@class" => "Model", "type" => "zbl", "tensorflow" => true, "type_map" => type_map,
+        "models" => Any[standard, pairtab], "sw_rmin" => Float64(Float32(model["sw_rmin"])),
+        "sw_rmax" => Float64(Float32(model["sw_rmax"])), "smin_alpha" => Float64(Float32(model["smin_alpha"])),
+        "@variables" => zeros_bias)
 end
 
 # The trees below carry the metadata of deepmd-kit's own serialization, which its
@@ -285,86 +320,229 @@ tf_collection(networks, ndim, ntypes, network_type) = Dict{String, Any}(
 
 optional_constant(g::TFGraph, name) = hasconstant(g, name) ? constant(g, name) : nothing
 
+function set_type_map!(descriptor, type_map)
+    descriptor["type_map"] = type_map
+    foreach(sub -> set_type_map!(sub, type_map), get(descriptor, "list", ()))
+    return descriptor
+end
+
+const TF_DESCRIPTORS = "se_e2_a, se_e2_r, se_e3, se_atten, and hybrids of the first three"
+
+# A descriptor's tree. Within a hybrid, descriptor k's variables have the suffix _k (from 0):
+# descrpt_attr_k/..., filter_type_all_k/...
+function tf_descriptor_tree(g::TFGraph, d::AbstractDict, te::AbstractDict, ntypes::Integer, suffix::AbstractString)
+    kind = get(d, "type", "?")
+    kind in ("se_e2_a", "se_a") && return tf_se_e2_a_tree(g, d, ntypes, suffix)
+    kind in ("se_e2_r", "se_r") && return tf_se_e2_r_tree(g, d, ntypes, suffix)
+    kind in ("se_e3", "se_at", "se_a_3be") && return tf_se_e3_tree(g, d, ntypes, suffix)
+    if isempty(suffix)
+        kind in ("se_atten", "dpa1") && return tf_se_atten_tree(g, d, te, ntypes)
+        kind == "hybrid" && return Dict{String, Any}(
+            "@class" => "Descriptor", "type" => "hybrid", "@version" => 1,
+            "list" => Any[tf_descriptor_tree(g, sub, te, ntypes, "_$(k - 1)") for (k, sub) in enumerate(d["list"])])
+    end
+    throw(ArgumentError("descriptor \"$kind\" in TensorFlow models$(isempty(suffix) ? "" : " (in a hybrid)") " *
+                        "is not supported yet; supported: $TF_DESCRIPTORS"))
+end
+
 # deepmd-kit records the sel a model was trained with as original_sel. When sel is changed
 # afterwards (dp train --init-frz-model with another sel), T is still divided by the
 # original number of slots, so the tree keeps original_sel; deepmd-kit's other backends
 # have no such models.
-function tf_original_sel(g::TFGraph, sel)
-    original = optional_constant(g, "descrpt_attr/original_sel")
+function tf_original_sel(g::TFGraph, sel, suffix="")
+    original = optional_constant(g, "descrpt_attr$suffix/original_sel")
     (original === nothing || sum(original) == sum(sel)) && return Dict{String, Any}()
     return Dict{String, Any}("original_sel" => Vector{Int}(vec(original)))
 end
 
-function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer)
-    sel = Vector{Int}(vec(constant(g, "descrpt_attr/sel")))
+# A descriptor's sel and rcut. se_e2_a graphs record them as descrpt_attr/sel and rcut; the
+# others, and descriptors in a hybrid (rcut), only in the training input.
+function tf_sel_rcut(g::TFGraph, d::AbstractDict, suffix)
+    sel_name, rcut_name = "descrpt_attr$suffix/sel", "descrpt_attr$suffix/rcut"
+    sel = hasconstant(g, sel_name) ? vec(constant(g, sel_name)) : get(d, "sel", nothing)
+    sel isa AbstractVector && all(n -> n isa Integer, sel) ||
+        throw(ArgumentError("the graph does not record the descriptor's sel, and its training input gives $(repr(sel))"))
+    rcut = hasconstant(g, rcut_name) ? constant(g, rcut_name) : d["rcut"]
+    return Vector{Int}(sel), Float64(rcut)
+end
+
+# Pairs of 0-based types (center, neighbor) excluded in either order.
+tf_excluded_pairs(d::AbstractDict) =
+    Set(Iterators.flatten(((p[1], p[2]), (p[2], p[1])) for p in get(d, "exclude_types", Any[])))
+
+tf_env_mat(rcut, rcut_smth) = Dict{String, Any}("rcut" => rcut, "rcut_smth" => rcut_smth, "protection" => 0.0,
+                                                "use_exp_switch" => false)
+
+function tf_network_precision(networks)
+    net = first(n for n in networks if n !== nothing)
+    return haskey(net, "layers") ? first(net["layers"])["precision"] :
+                                   precision_name(eltype(net["@variables"]["coefficients"]))
+end
+
+# se_e2_a and se_e2_r: the embedding networks and the descriptor's common entries.
+function tf_two_body_tree(g::TFGraph, d::AbstractDict, ntypes::Integer, suffix, op::AbstractString, ncomp::Integer)
+    sel, rcut = tf_sel_rcut(g, d, suffix)
     nnei = sum(sel)
     one_side = get(d, "type_one_side", false)
-    nnets = one_side ? ntypes : ntypes^2
-    tables = filter(((name, node),) -> node.op == "TabulateFusionSeA", g.nodes)
+    excluded = one_side ? Set{Tuple{Int, Int}}() : tf_excluded_pairs(d)
+    tables = filter(((name, node),) -> node.op == op, g.nodes)
     networks = if isempty(tables)
-        tf_embedding_networks(g, d, ntypes, one_side)
+        tf_embedding_networks(g, d, ntypes, one_side, suffix, excluded)
     else
-        tf_tabulated_networks(g, tables, ntypes, one_side)
+        tf_tabulated_networks(g, tables, ntypes, one_side, suffix, op, excluded, last(d["neuron"]))
     end
-    length(networks) == nnets || throw(ArgumentError("expected $nnets embedding networks, found $(length(networks))"))
-    net = first(networks)
-    precision = haskey(net, "layers") ? first(net["layers"])["precision"] :
-                                        precision_name(eltype(net["@variables"]["coefficients"]))
-    rcut, rcut_smth = constant(g, "descrpt_attr/rcut"), get(d, "rcut_smth", 0.5)
-    tree = Dict{String, Any}(
-        "@class" => "Descriptor", "type" => "se_e2_a", "@version" => 2, "rcut" => rcut,
-        "rcut_smth" => rcut_smth, "sel" => sel, "neuron" => d["neuron"],
-        "axis_neuron" => get(d, "axis_neuron", 4), "resnet_dt" => get(d, "resnet_dt", false),
-        "trainable" => get(d, "trainable", true), "type_one_side" => one_side,
-        "env_protection" => 0.0, "exclude_types" => get(d, "exclude_types", Any[]),
-        "set_davg_zero" => get(d, "set_davg_zero", false),
-        "activation_function" => get(d, "activation_function", "tanh"), "precision" => precision,
-        "spin" => nothing,
-        "env_mat" => Dict{String, Any}("rcut" => rcut, "rcut_smth" => rcut_smth, "protection" => 0.0,
-                                       "use_exp_switch" => false),
+    rcut_smth = get(d, "rcut_smth", 0.5)
+    return Dict{String, Any}(
+        "@class" => "Descriptor", "@version" => 2, "rcut" => rcut, "rcut_smth" => rcut_smth, "sel" => sel,
+        "neuron" => d["neuron"], "resnet_dt" => get(d, "resnet_dt", false),
+        "trainable" => get(d, "trainable", true), "type_one_side" => one_side, "env_protection" => 0.0,
+        "exclude_types" => get(d, "exclude_types", Any[]), "set_davg_zero" => get(d, "set_davg_zero", false),
+        "activation_function" => get(d, "activation_function", "tanh"),
+        "precision" => tf_network_precision(networks), "spin" => nothing, "env_mat" => tf_env_mat(rcut, rcut_smth),
         "embeddings" => tf_collection(networks, one_side ? 1 : 2, ntypes, "embedding_network"),
         "@variables" => Dict{String, Any}(
-            "davg" => reshape(constant(g, "descrpt_attr/t_avg"), 4, nnei, ntypes),
-            "dstd" => reshape(constant(g, "descrpt_attr/t_std"), 4, nnei, ntypes)))
-    return merge!(tree, tf_original_sel(g, sel))
+            "davg" => reshape(constant(g, "descrpt_attr$suffix/t_avg"), ncomp, nnei, ntypes),
+            "dstd" => reshape(constant(g, "descrpt_attr$suffix/t_std"), ncomp, nnei, ntypes)))
+end
+
+function tf_se_e2_a_tree(g::TFGraph, d::AbstractDict, ntypes::Integer, suffix="")
+    tree = tf_two_body_tree(g, d, ntypes, suffix, "TabulateFusionSeA", 4)
+    tree["type"] = "se_e2_a"
+    tree["axis_neuron"] = get(d, "axis_neuron", 4)
+    return merge!(tree, tf_original_sel(g, tree["sel"], suffix))
+end
+
+# deepmd-kit's se_e2_r in TensorFlow also has one network per pair of types unless
+# type_one_side, which its other backends lack.
+function tf_se_e2_r_tree(g::TFGraph, d::AbstractDict, ntypes::Integer, suffix="")
+    tree = tf_two_body_tree(g, d, ntypes, suffix, "TabulateFusionSeR", 1)
+    tree["type"] = "se_r"
+    return tree
+end
+
+# Network (ti, tj) for ti ≤ tj (0-based neighbor types) in scope filter_type_all, with
+# variables matrix_l_ti_tj, bias_l_ti_tj and idt_l_ti_tj; or, compressed, the k-th
+# TabulateFusionSeT op there for the k-th such pair. Networks with ti > tj are unused;
+# as in deepmd-kit's conversion, they get zero weights.
+function tf_se_e3_tree(g::TFGraph, d::AbstractDict, ntypes::Integer, suffix="")
+    isempty(get(d, "exclude_types", Any[])) ||
+        throw(ArgumentError("TensorFlow se_e3 models with exclude_types are not supported"))
+    sel, rcut = tf_sel_rcut(g, d, suffix)
+    nnei = sum(sel)
+    scope = "filter_type_all$suffix"
+    used = [(ti, tj) for ti in 0:(ntypes - 1) for tj in ti:(ntypes - 1)]
+    tables = filter(((name, node),) -> node.op == "TabulateFusionSeT", g.nodes)
+    activation = get(d, "activation_function", "tanh")
+    networks = Vector{Any}(nothing, ntypes^2)
+    if isempty(tables)
+        for (ti, tj) in used
+            networks[ti + 1 + tj * ntypes] = tf_layered_net(g, l -> "$scope/$(l)_$(ti)_$(tj)", d)
+        end
+        for ti in 0:(ntypes - 1), tj in 0:(ti - 1)
+            networks[ti + 1 + tj * ntypes] = tf_zero_net(d, first(networks[1]["layers"])["@variables"]["w"])
+        end
+    else
+        for (name, node) in tables
+            m = match(Regex("^$scope/TabulateFusionSeT(?:_(\\d+))?\$"), name)
+            m === nothing && throw(ArgumentError("unexpected tabulation op \"$name\""))
+            ti, tj = used[(m[1] === nothing ? 0 : parse(Int, m[1])) + 1]
+            networks[ti + 1 + tj * ntypes] = tf_table_tree(g, node)
+        end
+        all(networks[ti + 1 + tj * ntypes] !== nothing for (ti, tj) in used) ||
+            throw(ArgumentError("compressed graph lacks some embedding tables"))
+    end
+    rcut_smth = get(d, "rcut_smth", 0.5)
+    return Dict{String, Any}(
+        "@class" => "Descriptor", "type" => "se_e3", "@version" => 2, "rcut" => rcut, "rcut_smth" => rcut_smth,
+        "sel" => sel, "neuron" => d["neuron"], "resnet_dt" => get(d, "resnet_dt", false),
+        "set_davg_zero" => get(d, "set_davg_zero", false), "activation_function" => activation,
+        "precision" => tf_network_precision(networks), "trainable" => get(d, "trainable", true),
+        "exclude_types" => Any[], "env_protection" => 0.0, "env_mat" => tf_env_mat(rcut, rcut_smth),
+        "embeddings" => tf_collection(networks, 2, ntypes, "embedding_network"),
+        "@variables" => Dict{String, Any}(
+            "davg" => reshape(constant(g, "descrpt_attr$suffix/t_avg"), 4, nnei, ntypes),
+            "dstd" => reshape(constant(g, "descrpt_attr$suffix/t_std"), 4, nnei, ntypes)))
+end
+
+# An embedding network with layers l = 1, 2, ... whose variables are var_l plus a suffix;
+# `name(l)` gives the variable for "var_l" with that suffix, e.g. scope/matrix_1_0.
+function tf_layered_net(g::TFGraph, name, d::AbstractDict)
+    activation = get(d, "activation_function", "tanh")
+    layers = Any[]
+    for l in 1:length(d["neuron"])
+        var(v) = name("$(v)_$l")
+        hasconstant(g, var("matrix")) || throw(ArgumentError("embedding network variable $(var("matrix")) not found"))
+        push!(layers, tf_layer_tree(constant(g, var("matrix")), constant(g, var("bias")),
+                                    optional_constant(g, var("idt")), activation, true))
+    end
+    return tf_embedding_net_tree(layers, activation, get(d, "resnet_dt", false))
+end
+
+# A network with zero weights, whose outputs are zero: deepmd-kit's conversion of networks
+# a TensorFlow graph leaves out. `w` is any weight of the model, for the precision.
+function tf_zero_net(d::AbstractDict, w)
+    activation = get(d, "activation_function", "tanh")
+    resnet_dt = get(d, "resnet_dt", false)
+    widths = [1; Vector{Int}(d["neuron"])]
+    layers = map(1:(length(widths) - 1)) do l
+        n_in, n_out = widths[l], widths[l + 1]
+        idt = resnet_dt && n_out in (n_in, 2n_in) ? zeros(eltype(w), n_out) : nothing
+        tf_layer_tree(zeros(eltype(w), n_out, n_in), zeros(eltype(w), n_out), idt, activation, true)
+    end
+    return tf_embedding_net_tree(layers, activation, resnet_dt)
 end
 
 # Network (ti, tj) (center type ti, neighbor type tj, 0-based) is in scope
 # filter_type_ti, or filter_type_all with type_one_side, with variables named
-# matrix_l_tj, bias_l_tj and idt_l_tj for layers l = 1, 2, ...
-function tf_embedding_networks(g::TFGraph, d::AbstractDict, ntypes::Integer, one_side::Bool)
-    activation = get(d, "activation_function", "tanh")
-    function net(scope, tj)
-        layers = Any[]
-        for l in 1:length(d["neuron"])
-            name(var) = "$scope/$(var)_$(l)_$(tj)"
-            hasconstant(g, name("matrix")) ||
-                throw(ArgumentError("embedding network variable $(name("matrix")) not found"))
-            push!(layers, tf_layer_tree(constant(g, name("matrix")), constant(g, name("bias")),
-                                        optional_constant(g, name("idt")), activation, true))
-        end
-        return tf_embedding_net_tree(layers, activation, get(d, "resnet_dt", false))
-    end
-    one_side && return Any[net("filter_type_all", tj) for tj in 0:(ntypes - 1)]
-    return Any[net("filter_type_$ti", tj) for tj in 0:(ntypes - 1) for ti in 0:(ntypes - 1)]
+# matrix_l_tj, bias_l_tj and idt_l_tj for layers l = 1, 2, ... Networks of `excluded`
+# pairs are left out of the graph and get zero weights.
+function tf_embedding_networks(g::TFGraph, d::AbstractDict, ntypes::Integer, one_side::Bool, suffix="",
+                               excluded=Set{Tuple{Int, Int}}())
+    net(scope, tj) = tf_layered_net(g, v -> "$scope/$(v)_$(tj)", d)
+    one_side && return Any[net("filter_type_all$suffix", tj) for tj in 0:(ntypes - 1)]
+    networks = Any[(ti, tj) in excluded ? nothing : net("filter_type_$ti$suffix", tj)
+                   for tj in 0:(ntypes - 1) for ti in 0:(ntypes - 1)]
+    any(isnothing, networks) || return networks
+    all(isnothing, networks) && throw(ArgumentError("every pair of types is excluded"))
+    w = first(first(n for n in networks if n !== nothing)["layers"])["@variables"]["w"]
+    return Any[n === nothing ? tf_zero_net(d, w) : n for n in networks]
 end
 
-# A compressed graph evaluates network (ti, tj) with the tj-th TabulateFusionSeA op
-# (suffixes none, _1, _2, ...) in scope filter_type_ti or filter_type_all. Its inputs are
-# the table and the table's range and strides.
-function tf_tabulated_networks(g::TFGraph, tables, ntypes::Integer, one_side::Bool)
+# A TabulateFusionSe* op's table, with its range and strides from the op's second input.
+# se_e3's tables (TabulateFusionSeT) also extend below `lower`, symmetrically to the
+# extrapolation range above `upper`.
+function tf_table_tree(g::TFGraph, node)
+    info = constant(g, node.inputs[2])   # lower, upper, extrapolation end, stride0, stride1, check
+    return Dict{String, Any}(
+        "@class" => "TabulatedEmbedding", "lower" => info[1], "upper" => info[2], "xmax" => info[3],
+        "xmin" => node.op == "TabulateFusionSeT" ? -info[3] : info[1], "stride0" => info[4],
+        "stride1" => info[5], "@variables" => Dict{String, Any}("coefficients" => constant(g, node.inputs[1])))
+end
+
+# A table of zeros, for the networks of excluded pairs.
+tf_zero_table(width, ::Type{T}) where {T} = Dict{String, Any}(
+    "@class" => "TabulatedEmbedding", "lower" => 0.0, "upper" => 1.0, "xmax" => 1.0, "xmin" => 0.0, "stride0" => 1.0,
+    "stride1" => 1.0, "@variables" => Dict{String, Any}("coefficients" => zeros(T, 6 * width, 1)))
+
+# A compressed graph evaluates network (ti, tj) with an `op` (TabulateFusionSeA or SeR) in
+# scope filter_type_ti, or filter_type_all: the k-th op there (suffixes none, _1, _2, ...)
+# is for the k-th neighbor type tj whose pair with ti is not excluded.
+function tf_tabulated_networks(g::TFGraph, tables, ntypes::Integer, one_side::Bool, suffix, op, excluded, width)
     networks = Vector{Any}(nothing, one_side ? ntypes : ntypes^2)
+    pattern = Regex("^filter_type_(\\d+|all)$suffix/$op(?:_(\\d+))?\$")
+    T = Float64
     for (name, node) in tables
-        m = match(r"^filter_type_(\d+|all)/TabulateFusionSeA(?:_(\d+))?$", name)
-        m === nothing && throw(ArgumentError("unexpected tabulation op \"$name\""))
+        m = match(pattern, name)
+        m === nothing && continue   # another descriptor's, in a hybrid
         (m[1] == "all") == one_side || throw(ArgumentError("tabulation op \"$name\" does not match type_one_side = $one_side"))
-        tj = m[2] === nothing ? 0 : parse(Int, m[2])
-        index = one_side ? tj + 1 : parse(Int, m[1]) + 1 + tj * ntypes
-        info = constant(g, node.inputs[2])   # lower, upper, extrapolation end, stride0, stride1, check
-        networks[index] = Dict{String, Any}(
-            "@class" => "TabulatedEmbedding", "lower" => info[1], "upper" => info[2],
-            "xmax" => info[3], "stride0" => info[4], "stride1" => info[5],
-            "@variables" => Dict{String, Any}("coefficients" => constant(g, node.inputs[1])))
+        ti = one_side ? -1 : parse(Int, m[1])
+        tjs = [tj for tj in 0:(ntypes - 1) if (ti, tj) ∉ excluded]
+        tj = tjs[(m[2] === nothing ? 0 : parse(Int, m[2])) + 1]
+        networks[one_side ? tj + 1 : ti + 1 + tj * ntypes] = tf_table_tree(g, node)
+        T = eltype(networks[one_side ? tj + 1 : ti + 1 + tj * ntypes]["@variables"]["coefficients"])
+    end
+    for ti in 0:(ntypes - 1), tj in 0:(ntypes - 1)
+        !one_side && (ti, tj) in excluded && (networks[ti + 1 + tj * ntypes] = tf_zero_table(width, T))
     end
     any(isnothing, networks) && throw(ArgumentError("compressed graph lacks some embedding tables"))
     return networks
@@ -452,10 +630,10 @@ end
 function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mixed::Bool)
     get(f, "type", "ener") == "ener" ||
         throw(ArgumentError("TensorFlow fitting \"$(f["type"])\" is not supported; only \"ener\" is"))
-    for key in ("fitting_attr/dfparam", "fitting_attr/daparam")
-        hasconstant(g, key) && constant(g, key) != 0 &&
-            throw(ArgumentError("TensorFlow models with frame or atomic parameters are not supported yet"))
-    end
+    nfp, nap = (hasconstant(g, "fitting_attr/$key") ? Int(constant(g, "fitting_attr/$key")) : 0
+                for key in ("dfparam", "daparam"))
+    get(f, "use_aparam_as_mask", false) == true &&
+        throw(ArgumentError("TensorFlow models with use_aparam_as_mask are not supported"))
     any(!isnothing, something(get(f, "atom_ener", nothing), Any[])) &&
         throw(ArgumentError("TensorFlow models with atom_ener are not supported yet"))
     reject_tot_ener_zero(f)
@@ -463,9 +641,11 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
     suffix(t) = mixed ? "" : "_type_$t"
     first_layer = "layer_0$(suffix(0))/matrix"
     hasconstant(g, first_layer) || throw(ArgumentError("fitting network variable $first_layer not found"))
-    # The input width, checked against the descriptor's when the model is built.
-    dim_descrpt = size(constant(g, first_layer), 2)
-    widths = [dim_descrpt; Vector{Int}(f["neuron"])]
+    # The input width, the descriptor's and the parameters', checked against the
+    # descriptor's when the model is built.
+    n_in = size(constant(g, first_layer), 2)
+    dim_descrpt = n_in - nfp - nap
+    widths = [n_in; Vector{Int}(f["neuron"])]
     resnet_dt = get(f, "resnet_dt", true)
     function net(t)
         layers = Any[]
@@ -488,7 +668,7 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
     return Dict{String, Any}(
         "@class" => "Fitting", "type" => "ener", "@version" => 4, "var_name" => "energy",
         "ntypes" => ntypes, "dim_descrpt" => dim_descrpt, "mixed_types" => mixed, "dim_out" => 1,
-        "neuron" => f["neuron"], "resnet_dt" => resnet_dt, "numb_fparam" => 0, "numb_aparam" => 0,
+        "neuron" => f["neuron"], "resnet_dt" => resnet_dt, "numb_fparam" => nfp, "numb_aparam" => nap,
         "dim_case_embd" => 0, "default_fparam" => nothing, "rcond" => get(f, "rcond", nothing),
         "tot_ener_zero" => false,
         "trainable" => trainable isa Bool ? fill(trainable, length(widths)) : trainable,
@@ -497,7 +677,10 @@ function tf_energy_fitting_tree(g::TFGraph, f::AbstractDict, ntypes::Integer, mi
         "use_aparam_as_mask" => false, "spin" => nothing, "exclude_types" => Any[],
         "nets" => tf_collection(networks, mixed ? 0 : 1, ntypes, "fitting_network"),
         "@variables" => Dict{String, Any}(
-            "bias_atom_e" => reshape(bias, 1, ntypes), "fparam_avg" => nothing,
-            "fparam_inv_std" => nothing, "aparam_avg" => nothing, "aparam_inv_std" => nothing,
+            "bias_atom_e" => reshape(bias, 1, ntypes),
+            "fparam_avg" => nfp == 0 ? nothing : vec(constant(g, "fitting_attr/t_fparam_avg")),
+            "fparam_inv_std" => nfp == 0 ? nothing : vec(constant(g, "fitting_attr/t_fparam_istd")),
+            "aparam_avg" => nap == 0 ? nothing : vec(constant(g, "fitting_attr/t_aparam_avg")),
+            "aparam_inv_std" => nap == 0 ? nothing : vec(constant(g, "fitting_attr/t_aparam_istd")),
             "case_embd" => nothing))
 end

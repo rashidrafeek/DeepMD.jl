@@ -38,10 +38,28 @@ residual time-step layers, and a 32-32-32 energy fitting net.
 | `hybrid` | se_e2_a (4 Å) + se_e2_r (3 Å, sel `[8, 14, 6]`) |
 | `se_e2_a_atom_ener` | `se_e2_a` with fitting `atom_ener = [1.0, None, -0.5]` |
 | `dpa1_atom_ener` | `dpa1` with fitting `atom_ener = [None, 0.3, None]` |
+| `se_e2_a_exclude` | `se_e2_a_two_side` with `exclude_types = [[0, 1]]`; the model has `pair_exclude_types = [[2, 2]]` and `atom_exclude_types = [2]` |
+| `se_e2_r_exclude` | `se_e2_r` with `exclude_types = [[1, 1]]`; the fitting has `exclude_types = [1]` |
+| `se_e3_exclude` | `se_e3` with `exclude_types = [[0, 2]]` |
+| `dpa1_exclude` | `dpa1` with `exclude_types = [[0, 1]]`; the model has `pair_exclude_types = [[1, 2]]` |
+| `se_e2_a_fparam` | `se_e2_a` whose fitting takes 2 frame and 3 atomic parameters and a 2-wide case embedding, with `atom_ener = [0.5, None, None]` |
+| `dpa1_default_fparam` | `dpa1` whose fitting takes 2 frame parameters, by default `[0.3, -0.2]` |
+| `se_e3_tebd` | se_e3_tebd, sel 54, embedding 2-4-8, type embedding 4, `tebd_input_mode = "concat"` |
+| `se_e3_tebd_strip` | same in strip mode, smooth, with `exclude_types = [[1, 2]]` |
+| `dpa1_zbl` | DP+ZBL: a DPA-1 model and the ZBL table, switched between σ = 1.0 and 1.6 Å |
+| `dpa1_linear` | a linear combination of a DPA-1 model (weight 0.7) and the ZBL table (0.3) |
 
 With `atom_ener`, deepmd-kit subtracts the fitting network's output for a zero descriptor:
 for O and C in `se_e2_a_atom_ener`, and, as the fitting has mixed types, for all types in
-`dpa1_atom_ener`. deepmd-kit 3.2's PyTorch models with `atom_ener` fail on every
+`dpa1_atom_ener`. In `se_e2_a_fparam` that input keeps the parameters. The references of
+`se_e2_a_fparam` hold the random parameters each structure was evaluated with (`fparam`;
+`aparam`, natoms × 3); `dpa1_default_fparam` was evaluated with its default.
+
+The ZBL table is the screened nuclear repulsion of O, H and C (Ziegler, Biersack and
+Littmark's universal screening), tabulated from 0.01 to 4 Å by the generator. The
+combined models' energies come from the PyTorch backend only: in deepmd-kit 3.2 the NumPy
+backend leaves out each model's own output bias, or fails, and the PyTorch backend reads
+linear models only under the type name `linear_ener`, which the generator writes. deepmd-kit 3.2's PyTorch models with `atom_ener` fail on every
 evaluation after the first, so the generator loads them again for each one.
 
 The descriptor statistics (`davg`, `dstd`) and output biases (`bias_atom_e`,
@@ -79,10 +97,10 @@ Arrays are stored row-major, so Julia's HDF5.jl reads them with reversed axes:
 ## TensorFlow models
 
 `tf/generate.py` trains these models with deepmd-kit's TensorFlow backend for 300 steps on
-the Lennard-Jones data (`lj/data`, from `lj/generate_data.py`) and freezes them; the
-se_e2_a models are also compressed (`dp compress -s 0.05`). All have type map
-`["Ar", "Kr"]`, rcut 6 Å, rcut_smth 1 Å, embedding 4-8, axis_neuron 4 and fitting 16-16
-with time steps.
+the Lennard-Jones data (`lj/data`, from `lj/generate_data.py`) and freezes them; some are
+also compressed (`dp compress -s 0.05`). All have type map `["Ar", "Kr"]`, rcut 6 Å,
+rcut_smth 1 Å, embedding 4-8 (se_e3: 2-4), axis_neuron 4 and fitting 16-16 with time
+steps.
 
 | Model | Descriptor |
 |---|---|
@@ -93,6 +111,14 @@ with time steps.
 | `se_atten_tf_one_side` | same with `type_one_side = true`, without `attn_dotr` and without type embedding biases |
 | `se_e2_a_tf_adjusted_sel` | `se_e2_a_tf` with `set_davg_zero = true`, trained for 20 more steps from the frozen model with sel `[36, 28]` |
 | `se_atten_tf_adjusted_sel` | `se_atten_tf` with `set_davg_zero = true`, trained for 20 more steps from the frozen model with sel 40 |
+| `se_e2_r_tf` | se_e2_r, sel `[24, 24]`, one network per pair of types (TensorFlow's default) |
+| `se_e2_r_tf_one_side` | same with `type_one_side = true` |
+| `se_e3_tf` | se_e3, sel `[24, 24]` |
+| `hybrid_tf` | `se_e2_a_tf`'s descriptor and se_e2_r (4 Å, sel `[12, 12]`, `type_one_side = true`) |
+| `se_e2_a_tf_exclude` | `se_e2_a_tf` with `exclude_types = [[0, 1]]`, whose Ar-Kr networks the graph leaves out |
+| `se_e2_r_tf_exclude` | `se_e2_r_tf_one_side` with `exclude_types = [[1, 1]]` |
+| `se_e2_a_tf_fparam` | `se_e2_a_tf_one_side` with 1 frame and 2 atomic parameters (random, in the training data and in each structure's references) |
+| `se_e2_a_tf_zbl` | `se_e2_a_tf` with a ZBL table (`use_srtab`), switched between σ = 3.0 and 3.6 Å |
 
 `models/se_e2_a_tf.dp` and `models/se_e2_a_tf_one_side.dp` are deepmd-kit's own
 conversions of those graphs (`dp convert-backend`). The trees `read_pb` gives, as

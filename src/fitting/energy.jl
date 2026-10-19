@@ -9,31 +9,75 @@ single shared network when `mixed_types`, then adds the per-type `bias_atom_e`.
 
 For the types with `vacuum[t]`, the network's output for a zero descriptor is subtracted,
 as deepmd-kit does for models trained with `atom_ener` (its `remove_vaccum_contribution`):
-for the types given an energy there, or for all types with `mixed_types`.
+for the types given an energy there, or for all types with `mixed_types`. The energies of
+atoms whose type is `excluded` (deepmd-kit's `exclude_types`) are zero, bias included.
 
-Parameters: `nets`, one entry per network. State: `bias_atom_e` (one value per type).
+The networks' input can extend the descriptor with, in this order:
+
+- `numb_fparam` frame parameters, the same for every atom (`ctx.fparam`, or
+  `default_fparam` when that is `nothing`), normalized as `(p - fparam_avg) .* fparam_inv_std`;
+- `numb_aparam` atomic parameters (`ctx.aparam`, one column per atom), normalized likewise,
+  unless `use_aparam_as_mask`, when the model ignores them;
+- the fixed `case_embd` (`dim_case_embd` values) of multi-task models.
+
+For the vacuum contribution, only the descriptor part is zero.
+
+Parameters: `nets`, one entry per network. State: `bias_atom_e` (one value per type) and
+the statistics and embedding above (empty when unused).
 """
 struct EnergyFitting{N <: AbstractVector} <: LuxCore.AbstractLuxLayer
     dim_descrpt::Int
     mixed_types::Bool
     ntypes::Int
     vacuum::Vector{Bool}
+    excluded::Vector{Bool}
+    numb_fparam::Int
+    numb_aparam::Int
+    use_aparam_as_mask::Bool
+    dim_case_embd::Int
+    default_fparam::Union{Nothing, Vector{Float64}}
     nets::N
 end
 
 LuxCore.initialparameters(rng::AbstractRNG, f::EnergyFitting) =
     (; nets=map(net -> LuxCore.initialparameters(rng, net), f.nets))
-LuxCore.initialstates(::AbstractRNG, f::EnergyFitting) = (; bias_atom_e=zeros(f.ntypes))
+LuxCore.initialstates(::AbstractRNG, f::EnergyFitting) =
+    (; bias_atom_e=zeros(f.ntypes), fparam_avg=zeros(f.numb_fparam), fparam_inv_std=ones(f.numb_fparam),
+       aparam_avg=zeros(f.numb_aparam), aparam_inv_std=ones(f.numb_aparam), case_embd=zeros(f.dim_case_embd))
 
 (f::EnergyFitting)((desc, ctx), ps, st) = (fitting_energies(f, desc, ctx, ps, st), st)
 
+# The atomic parameters the model takes (0 when it ignores them).
+input_aparam(f::EnergyFitting) = f.use_aparam_as_mask ? 0 : f.numb_aparam
+
+"""
+    fitting_inputs(f, ctx, st) -> Matrix or nothing
+
+The fitting networks' inputs after the descriptor (one column per atom), or `nothing` if
+there are none.
+"""
+function fitting_inputs(f::EnergyFitting, ctx, st)
+    nat = length(ctx.types)
+    parts = Matrix{eltype(st.bias_atom_e)}[]
+    if f.numb_fparam > 0
+        fp = something(get(ctx, :fparam, nothing), f.default_fparam)
+        push!(parts, repeat((fp .- st.fparam_avg) .* st.fparam_inv_std, 1, nat))
+    end
+    input_aparam(f) > 0 && push!(parts, (ctx.aparam .- st.aparam_avg) .* st.aparam_inv_std)
+    f.dim_case_embd > 0 && push!(parts, repeat(st.case_embd, 1, nat))
+    return isempty(parts) ? nothing : reduce(vcat, parts)
+end
+ChainRulesCore.@non_differentiable fitting_inputs(::Any, ::Any, ::Any)
+
 function fitting_energies(f::EnergyFitting, desc, ctx, ps, st)
-    return fitting_forward(f, desc, ctx, ps.nets) .+ per_atom(st.bias_atom_e, ctx.types)
+    e = fitting_forward(f, desc, ctx, ps.nets, fitting_inputs(f, ctx, st)) .+ per_atom(st.bias_atom_e, ctx.types)
+    return exclude_atoms(f.excluded, e, ctx.types)
 end
 
 function fitting_pullback(f::EnergyFitting, desc::Matrix{<:CPUFloat}, ctx, ps, st)
-    e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, ps.nets)
-    return e .+ per_atom(st.bias_atom_e, ctx.types), Δ -> back(Δ)[3]
+    e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, ps.nets, fitting_inputs(f, ctx, st))
+    e = exclude_atoms(f.excluded, e .+ per_atom(st.bias_atom_e, ctx.types), ctx.types)
+    return e, Δ -> back(exclude_atoms(f.excluded, Δ, ctx.types))[3]
 end
 
 # (network, atoms) pairs: atoms are sorted by type, so each type is a contiguous block.
@@ -45,47 +89,62 @@ fitting_blocks(f::EnergyFitting, ctx) =
 # depend on the descriptor, so forces are unchanged.
 removes_vacuum(f::EnergyFitting, k) = f.mixed_types ? any(f.vacuum) : f.vacuum[k]
 
-function fitting_forward(f::EnergyFitting, desc, ctx, nets_ps)
+# The networks' input for `atoms`: their descriptors, or zeros for the vacuum
+# contribution, followed by the other inputs.
+network_input(desc, ::Nothing, atoms) = desc[:, atoms]
+network_input(desc, extra, atoms) = vcat(desc[:, atoms], extra[:, atoms])
+vacuum_input(desc, ::Nothing, atoms) = zero(desc[:, 1:1])
+vacuum_input(desc, extra, atoms) = vcat(zero(desc[:, atoms]), extra[:, atoms])
+
+function fitting_forward(f::EnergyFitting, desc, ctx, nets_ps, extra=nothing)
     blocks = map(fitting_blocks(f, ctx)) do (t, atoms)
-        e = vec(first(f.nets[t](desc[:, atoms], nets_ps[t], NamedTuple())))
+        e = vec(first(f.nets[t](network_input(desc, extra, atoms), nets_ps[t], NamedTuple())))
         removes_vacuum(f, t) || return e
-        return e .- only(first(f.nets[t](zero(desc[:, 1:1]), nets_ps[t], NamedTuple())))
+        return e .- vec(first(f.nets[t](vacuum_input(desc, extra, atoms), nets_ps[t], NamedTuple())))
     end
     return reduce(vcat, blocks)
 end
 
 # Zygote's version of the above spends far more time on bookkeeping than in the small
 # fitting networks.
+function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::Matrix{<:CPUFloat}, ctx, nets_ps)
+    e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, nets_ps, nothing)
+    return e, Δ -> back(Δ)[1:5]
+end
+
 function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::Matrix{T}, ctx,
-                              nets_ps) where {T <: CPUFloat}
+                              nets_ps, extra) where {T <: CPUFloat}
     e = zeros(T, size(desc, 2))
     saved = map(fitting_blocks(f, ctx)) do (t, atoms)
-        y, back = net_with_pullback(f.nets[t], desc[:, atoms], nets_ps[t])
+        y, back = net_with_pullback(f.nets[t], network_input(desc, extra, atoms), nets_ps[t])
         e[atoms] .= vec(y)
         back0 = nothing
         if removes_vacuum(f, t)
-            y0, back0 = net_with_pullback(f.nets[t], zeros(T, size(desc, 1), 1), nets_ps[t])
-            e[atoms] .-= only(y0)
+            y0, back0 = net_with_pullback(f.nets[t], vacuum_input(desc, extra, atoms), nets_ps[t])
+            e[atoms] .-= vec(y0)
         end
         (; t, atoms, back, back0)
     end
+    nd = size(desc, 1)
     function fitting_pullback(Δ)
         Δe = ChainRulesCore.unthunk(Δ)
         Δdesc = zeros(T, size(desc))
         Δnets = Any[ChainRulesCore.ZeroTangent() for _ in nets_ps]
         for (; t, atoms, back, back0) in saved
             Δx, Δnets[t] = back(reshape(Δe[atoms], 1, :))
-            Δdesc[:, atoms] .= Δx
+            Δdesc[:, atoms] .= view(Δx, 1:nd, :)
             if back0 !== nothing
+                # The vacuum input is one column for all atoms, unless there are other inputs.
+                Δ0 = extra === nothing ? fill(-sum(view(Δe, atoms)), 1, 1) : -reshape(Δe[atoms], 1, :)
                 # Each layer's parameter tangent is a NamedTuple of arrays.
-                Δp, Δp0 = Δnets[t], last(back0(fill(-sum(view(Δe, atoms)), 1, 1)))
+                Δp, Δp0 = Δnets[t], last(back0(Δ0))
                 Δnets[t] = ChainRulesCore.@thunk map((a, b) -> map(+, a, b),
                                                      ChainRulesCore.unthunk(Δp), ChainRulesCore.unthunk(Δp0))
             end
         end
         Δnets_all = ChainRulesCore.@thunk [ChainRulesCore.unthunk(Δnets[k]) for k in eachindex(Δnets)]
         no = ChainRulesCore.NoTangent()
-        return no, no, Δdesc, no, Δnets_all
+        return no, no, Δdesc, no, Δnets_all, no
     end
     return e, fitting_pullback
 end
@@ -102,11 +161,6 @@ end
 function build_energy_fitting(data::AbstractDict, ntypes::Integer, ::Type{T}) where {T}
     data["type"] == "ener" ||
         throw(ArgumentError("unsupported fitting type \"$(data["type"])\"; only \"ener\" is supported"))
-    for key in ("numb_fparam", "numb_aparam", "dim_case_embd")
-        get(data, key, 0) == 0 || throw(ArgumentError("fitting with $key > 0 is not supported yet"))
-    end
-    isempty(data["exclude_types"]) ||
-        throw(ArgumentError("fitting with exclude_types is not supported yet"))
     get(data, "dim_out", 1) == 1 || throw(ArgumentError("energy fitting must have dim_out = 1"))
     reject_tot_ener_zero(data)
     nets, ps = build_collection(data["nets"], T)
@@ -122,6 +176,22 @@ function build_energy_fitting(data::AbstractDict, ntypes::Integer, ::Type{T}) wh
     else
         [mixed || t > length(atom_ener) || atom_ener[t] !== nothing for t in 1:ntypes]
     end
-    f = EnergyFitting(Int(data["dim_descrpt"]), mixed, Int(ntypes), vacuum, nets)
-    return f, (; nets=ps), (; bias_atom_e=Vector{T}(vec(bias)))
+    nfp, nap, ncase = (Int(something(get(data, key, 0), 0)) for key in ("numb_fparam", "numb_aparam", "dim_case_embd"))
+    default_fparam = get(data, "default_fparam", nothing)
+    default_fparam === nothing || length(default_fparam) == nfp ||
+        throw(ArgumentError("default_fparam has $(length(default_fparam)) values for $nfp frame parameters"))
+    f = EnergyFitting(Int(data["dim_descrpt"]), mixed, Int(ntypes), vacuum,
+                      atom_exclusions(get(data, "exclude_types", []), ntypes), nfp, nap,
+                      Bool(something(get(data, "use_aparam_as_mask", false), false)), ncase,
+                      default_fparam === nothing ? nothing : Vector{Float64}(default_fparam), nets)
+    n_in = first(first(nets).layers).in_dims
+    n_in == f.dim_descrpt + nfp + input_aparam(f) + ncase ||
+        throw(ArgumentError("fitting networks take $n_in inputs, not the descriptor's $(f.dim_descrpt) plus " *
+                            "$nfp frame parameters, $(input_aparam(f)) atomic parameters and a $ncase-wide case embedding"))
+    vars = data["@variables"]
+    stat(key, n, default) = n == 0 ? T[] : Vector{T}(vec(something(get(vars, key, nothing), fill(default, n))))
+    st = (; bias_atom_e=Vector{T}(vec(bias)), fparam_avg=stat("fparam_avg", nfp, 0), fparam_inv_std=stat("fparam_inv_std", nfp, 1),
+            aparam_avg=stat("aparam_avg", nap, 0), aparam_inv_std=stat("aparam_inv_std", nap, 1),
+            case_embd=stat("case_embd", ncase, 0))
+    return f, (; nets=ps), st
 end

@@ -1,6 +1,23 @@
 # The standard deepmd-kit energy model: descriptor, energy fitting and output bias.
 
 """
+    AbstractEnergyModel
+
+A model that gives each atom an energy from its padded neighbor slots: the standard
+[`EnergyModel`](@ref), a [`PairTabModel`](@ref), or a [`LinearModel`](@ref) of those.
+Each has `type_map`, `pair_excluded` and the methods `neighbor_specs`, `atomic_energies`
+and `model_pullback`.
+"""
+abstract type AbstractEnergyModel <: LuxCore.AbstractLuxLayer end
+
+ntypes(m::AbstractEnergyModel) = length(m.type_map)
+cutoff(m::AbstractEnergyModel) = maximum(spec.rcut for spec in neighbor_specs(m))
+(m::AbstractEnergyModel)((D, ctx), ps, st) = (atomic_energies(m, D, ctx, ps, st), st)
+
+# Total energy as a function of the displacements, the function differentiated for forces.
+total_energy(D, model, ps, st, ctx) = sum(atomic_energies(model, D, ctx, ps, st))
+
+"""
     EnergyModel
 
 A deepmd-kit energy model as a Lux layer. Called as `model((D, ctx), ps, st)`, it returns
@@ -8,17 +25,30 @@ the energy of each atom, in model atom order (sorted by type), where `D` holds t
 displacements (3 × nnei × natoms) and `ctx = (; mask, types, ranges)` comes from
 [`PaddedNeighbors`](@ref) and [`AtomOrder`](@ref).
 
+Pairs of types with `pair_excluded[ti, tj]` (deepmd-kit's `pair_exclude_types`) are not
+neighbors of each other: their slots are left empty. Atoms of the types with
+`atom_excluded[t]` (`atom_exclude_types`) have zero energy, though they are still
+neighbors of the others.
+
 State: the descriptor's and fitting's, plus `out_bias` (one value per type).
 """
-struct EnergyModel{Desc, Fit} <: LuxCore.AbstractLuxLayer
+struct EnergyModel{Desc, Fit} <: AbstractEnergyModel
     descriptor::Desc
     fitting::Fit
     type_map::Vector{String}
+    pair_excluded::Matrix{Bool}
+    atom_excluded::Vector{Bool}
 end
 
-ntypes(m::EnergyModel) = length(m.type_map)
+EnergyModel(descriptor, fitting, type_map) =
+    EnergyModel(descriptor, fitting, type_map, fill(false, length(type_map), length(type_map)),
+                fill(false, length(type_map)))
+
 neighbor_specs(m::EnergyModel) = neighbor_specs(m.descriptor)
-cutoff(m::EnergyModel) = maximum(spec.rcut for spec in neighbor_specs(m))
+# The fitting that takes the frame and atomic parameters, if any.
+parameter_fitting(m::EnergyModel) = m.fitting
+float_type(::EnergyModel, ps) = eltype(first(first(ps.fitting.nets)).weight)
+model_name(m::EnergyModel) = string(nameof(typeof(m.descriptor)))
 
 LuxCore.initialparameters(rng::AbstractRNG, m::EnergyModel) =
     (; descriptor=LuxCore.initialparameters(rng, m.descriptor),
@@ -27,16 +57,11 @@ LuxCore.initialstates(rng::AbstractRNG, m::EnergyModel) =
     (; descriptor=LuxCore.initialstates(rng, m.descriptor),
        fitting=LuxCore.initialstates(rng, m.fitting), out_bias=zeros(ntypes(m)))
 
-(m::EnergyModel)((D, ctx), ps, st) = (atomic_energies(m, D, ctx, ps, st), st)
-
 function atomic_energies(m::EnergyModel, D, ctx, ps, st)
     desc = descriptor_forward(m.descriptor, D, ctx, ps.descriptor, st.descriptor)
     e = fitting_energies(m.fitting, desc, ctx, ps.fitting, st.fitting)
-    return e .+ per_atom(st.out_bias, ctx.types)
+    return exclude_atoms(m.atom_excluded, e .+ per_atom(st.out_bias, ctx.types), ctx.types)
 end
-
-# Total energy as a function of the displacements, the function differentiated for forces.
-total_energy(D, model, ps, st, ctx) = sum(atomic_energies(model, D, ctx, ps, st))
 
 """
     model_pullback(model, D, ctx, ps, st) -> (atom_energies, pullback)
@@ -47,7 +72,8 @@ the descriptor and fitting, with no AD system involved. Defined for CPU arrays.
 function model_pullback(m::EnergyModel, D::Array{<:CPUFloat, 3}, ctx, ps, st)
     desc, back_desc = descriptor_pullback(m.descriptor, D, ctx, ps.descriptor, st.descriptor)
     e, back_fit = fitting_pullback(m.fitting, desc, ctx, ps.fitting, st.fitting)
-    return e .+ per_atom(st.out_bias, ctx.types), Δe -> back_desc(back_fit(Δe))
+    e = exclude_atoms(m.atom_excluded, e .+ per_atom(st.out_bias, ctx.types), ctx.types)
+    return e, Δe -> back_desc(back_fit(exclude_atoms(m.atom_excluded, Δe, ctx.types)))
 end
 
 # Each atom's energy depends only on its own neighbor slots, so the model can be
@@ -55,7 +81,11 @@ end
 # stay in cache avoid the large temporary arrays that otherwise dominate the run time (in
 # allocation and garbage collection), and they run in parallel.
 
-max_width(m::EnergyModel) = max_width(m.descriptor)
+# Values per atom in the descriptor's widest activation, which sets the chunk size: the
+# widest network output (`max_width`) for every neighbor slot, unless the descriptor
+# says otherwise.
+values_per_atom(d) = sum(nslots, neighbor_specs(d)) * max_width(d)
+values_per_atom(m::EnergyModel) = values_per_atom(m.descriptor)
 
 """
     atom_chunks(model, ctx; target_bytes=2^20)
@@ -63,8 +93,8 @@ max_width(m::EnergyModel) = max_width(m.descriptor)
 Contiguous ranges of atoms in model order, each within one atom type, sized so a chunk's
 widest embedding activation takes about `target_bytes`.
 """
-function atom_chunks(m::EnergyModel, ctx; target_bytes::Integer=2^20)
-    n = clamp(target_bytes ÷ (8 * size(ctx.mask, 1) * max_width(m)), 4, 1024)
+function atom_chunks(m::AbstractEnergyModel, ctx; target_bytes::Integer=2^20)
+    n = clamp(target_bytes ÷ (8 * values_per_atom(m)), 4, 1024)
     return [r[i:min(i + n - 1, end)] for r in ctx.ranges for i in 1:n:length(r)]
 end
 
@@ -72,7 +102,8 @@ function chunk_context(ctx, atoms)
     t = ctx.types[first(atoms)]
     ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
     return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges,
-              neighbor_types=ctx.neighbor_types[:, atoms])
+              neighbor_types=ctx.neighbor_types[:, atoms], ctx.padding_type, ctx.fparam,
+              aparam=ctx.aparam === nothing ? nothing : ctx.aparam[:, atoms])
 end
 
 """
@@ -81,7 +112,7 @@ end
 Per-atom energies and, with `gradient`, the gradient of the total energy with respect to
 `D`, from the hand-written derivatives, evaluated chunk by chunk on all threads.
 """
-function chunked_energies(m::EnergyModel, D::Array{T, 3}, ctx, ps, st;
+function chunked_energies(m::AbstractEnergyModel, D::Array{T, 3}, ctx, ps, st;
                           gradient::Bool=true) where {T <: CPUFloat}
     e = Vector{T}(undef, size(D, 3))
     G = gradient ? similar(D) : nothing
@@ -130,6 +161,13 @@ end
 
 const DESCRIPTOR_BUILDERS = Dict{String, Function}(
     "se_e2_a" => build_se_e2_a,
+    "se_e2_r" => build_se_e2_r,
+    "se_r" => build_se_e2_r,
+    "se_e3" => build_se_e3,
+    "se_at" => build_se_e3,
+    "se_a_3be" => build_se_e3,
+    "se_e3_tebd" => build_se_e3_tebd,
+    "hybrid" => build_hybrid,
     "dpa1" => build_dpa1,
     "se_atten" => build_dpa1,
     "se_atten_v2" => build_dpa1,
@@ -148,7 +186,8 @@ end
 
 Load a deepmd-kit energy model from a `.dp` file or a TensorFlow frozen model (`.pb`,
 see [`read_pb`](@ref)). Convert PyTorch models with `dp convert-backend model.pth model.dp`.
-Returns the [`EnergyModel`](@ref) layer with its parameters and state, converted to
+Returns the model as a Lux layer ([`EnergyModel`](@ref), or for DP+ZBL and other
+combinations a [`LinearModel`](@ref)) with its parameters and state, converted to
 `precision`.
 """
 function load_model(path::AbstractString; precision::Type{T}=Float64) where {T <: AbstractFloat}
@@ -162,11 +201,11 @@ end
 # evaluates slightly differently from the same model in its other backends.
 function build_model(data::AbstractDict, ::Type{T}; tensorflow::Bool=false) where {T}
     data["@class"] == "Model" || throw(ArgumentError("expected a Model, got \"$(data["@class"])\""))
-    data["type"] == "standard" ||
-        throw(ArgumentError("model type \"$(data["type"])\" is not supported yet"))
-    for key in ("atom_exclude_types", "pair_exclude_types")
-        isempty(get(data, key, [])) || throw(ArgumentError("models with $key are not supported yet"))
-    end
+    kind = data["type"]
+    kind == "pairtab" && return build_pairtab(data, T; tensorflow)
+    kind in ("zbl", "linear", "linear_ener") && return build_linear(data, T; tensorflow)
+    kind == "standard" ||
+        throw(ArgumentError("model type \"$kind\" is not supported yet; supported: standard, zbl, linear, pairtab"))
     type_map = Vector{String}(data["type_map"])
     nt = length(type_map)
     desc, dps, dst = build_descriptor(data["descriptor"], nt, T; tensorflow)
@@ -175,6 +214,7 @@ function build_model(data::AbstractDict, ::Type{T}; tensorflow::Bool=false) wher
         throw(ArgumentError("descriptor width $(output_dim(desc)) does not match fitting input $(fit.dim_descrpt)"))
     # out_bias is stored (nkeys, ntypes, ndim), read as (ndim, ntypes, nkeys); energy is key 1.
     out_bias = Vector{T}(data["@variables"]["out_bias"][1, :, 1])
-    model = EnergyModel(desc, fit, type_map)
+    model = EnergyModel(desc, fit, type_map, exclusion_matrix(get(data, "pair_exclude_types", []), nt),
+                        atom_exclusions(get(data, "atom_exclude_types", []), nt))
     return model, (; descriptor=dps, fitting=fps), (; descriptor=dst, fitting=fst, out_bias)
 end

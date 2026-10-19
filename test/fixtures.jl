@@ -21,10 +21,53 @@
     end
 end
 
-@testset "unsupported models fail cleanly" begin
-    for name in UNSUPPORTED_MODELS
-        @test_throws ArgumentError load_model(model_path(name))
+@testset "fixtures: $name" for name in PARAMETER_MODELS
+    pot = DeepPotential(model_path(name))
+    zygote = DeepPotential(model_path(name); backend=AutoZygote())
+    @testset "$config" for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        ref = fixture_reference(name, config)
+        r = evaluate(pot, x, cell, types; atomic=true, ref.fparam, ref.aparam)
+        @test r.energy ≈ ref.energy atol = 1e-10
+        @test r.forces ≈ ref.forces atol = 1e-10
+        @test r.virial ≈ ref.virial atol = 1e-10
+        @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
+        @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
+        @test evaluate(pot, x, cell, types; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
+        rz = evaluate(zygote, x, cell, types; ref.fparam, ref.aparam)
+        @test rz.energy ≈ r.energy rtol = 1e-12
+        @test rz.forces ≈ r.forces atol = 1e-12
     end
+end
+
+@testset "frame and atomic parameters" begin
+    (; x, cell, types) = fixture_config("triclinic")
+    ref = fixture_reference("se_e2_a_fparam", "triclinic")
+    n = size(x, 2)
+    pot = DeepPotential(model_path("se_e2_a_fparam"))
+    @test size(ref.aparam) == (3, n)
+    e = evaluate(pot, x, cell, types; ref.fparam, ref.aparam).energy
+    # Given to the potential, as Molly needs; aparam also flattened as deepmd-kit takes it.
+    @test evaluate(DeepPotential(model_path("se_e2_a_fparam"); ref.fparam, ref.aparam), x, cell, types).energy == e
+    @test evaluate(pot, x, cell, types; ref.fparam, aparam=vec(ref.aparam)).energy == e
+    @test evaluate(pot, x, cell, types; fparam=ref.fparam .+ 0.1, ref.aparam).energy != e
+    @test_throws "pass fparam" evaluate(pot, x, cell, types; ref.aparam)
+    @test_throws "pass aparam" evaluate(pot, x, cell, types; ref.fparam)
+    @test_throws DimensionMismatch evaluate(pot, x, cell, types; fparam=[1.0], ref.aparam)
+    @test_throws DimensionMismatch evaluate(pot, x, cell, types; ref.fparam, aparam=ref.aparam[:, 2:end])
+    @test_throws "no frame parameters" evaluate(DeepPotential(model_path("se_e2_a")), x, cell, types; fparam=[1.0])
+    # The default frame parameters, unless others are given.
+    pot = DeepPotential(model_path("dpa1_default_fparam"))
+    @test pot.model.fitting.default_fparam == [0.3, -0.2]
+    e = evaluate(pot, x, cell, types).energy
+    @test evaluate(pot, x, cell, types; fparam=[0.3, -0.2]).energy == e
+    @test evaluate(pot, x, cell, types; fparam=[0.0, 0.0]).energy != e
+end
+
+@testset "unsupported models fail cleanly" begin
+    tree = read_dp(model_path("se_e2_a"))["model"]
+    tree["descriptor"]["type"] = "dpa3"
+    @test_throws "descriptor \"dpa3\" is not supported" DeepMDMolly.build_model(tree, Float64)
     # Only deepmd-kit's TensorFlow backend implements tot_ener_zero, but a .dp file
     # converted from such a model keeps the flag.
     tree = read_dp(model_path("se_e2_a"))["model"]

@@ -53,6 +53,9 @@ they carry the type of the structure's first atom (`ctx.neighbor_types`), or wit
 directions in the attention are `v / sqrt(max(|v|², dir_floor))`, with `dir_floor` 1e-24
 (TensorFlow: 1e-12).
 
+Neighbors whose pair of types is `excluded` (deepmd-kit's `exclude_types`) count as empty
+slots, except that their rows of `R` are zero.
+
 Parameters: `type_embedding`, `embedding`, `embedding_strip` (`nothing` in concat mode) and
 `attention` (one entry per layer). State: `davg` and `dstd` (4 × nnei × ntypes).
 """
@@ -71,6 +74,7 @@ struct DescrptDPA1{TE <: DPNet, E <: DPNet, S <: Union{Nothing, DPNet}, A <: Gat
     protection::Float64
     zero_padding::Bool
     dir_floor::Float64
+    excluded::Matrix{Bool}
     type_embedding::TE
     embedding::E
     embedding_strip::S
@@ -101,15 +105,32 @@ LuxCore.initialstates(::AbstractRNG, d::DescrptDPA1) =
 (d::DescrptDPA1)((D, ctx), ps, st) = (descriptor_forward(d, D, ctx, ps, st), st)
 
 function descriptor_forward(d::DescrptDPA1, D, ctx, ps, st)
-    return dpa1_forward(d, D, ctx, ps, per_atom(st.davg, ctx.types), per_atom(st.dstd, ctx.types))
+    return dpa1_forward(d, D, excluded_as_padding(d, ctx), ps, per_atom(st.davg, ctx.types),
+                        per_atom(st.dstd, ctx.types))
 end
 
 function descriptor_pullback(d::DescrptDPA1, D::Array{<:CPUFloat, 3}, ctx, ps, st)
-    return dpa1_pullback(d, D, ctx, ps, per_atom(st.davg, ctx.types), per_atom(st.dstd, ctx.types))
+    return dpa1_pullback(d, D, excluded_as_padding(d, ctx), ps, per_atom(st.davg, ctx.types),
+                         per_atom(st.dstd, ctx.types))
 end
 
-# The type embedding of each type, tebd_dim × ntypes.
-type_embeddings(d::DescrptDPA1, ps, ::Type{T}) where {T} =
+# The context with excluded neighbors' slots marked empty, and `keep` (1 × nnei × natoms,
+# or nothing without exclusions) to zero their rows of R. Also for se_e3_tebd.
+function excluded_as_padding(d, ctx)
+    any(d.excluded) || return (; ctx..., keep=nothing)
+    keep = pair_keep(d.excluded, ctx, eltype(ctx.mask))
+    kept = dropdims(keep; dims=1) .> 0
+    return (; ctx..., mask=ctx.mask .* kept, neighbor_types=ifelse.(kept, ctx.neighbor_types, ctx.padding_type), keep)
+end
+ChainRulesCore.@non_differentiable excluded_as_padding(::Any, ::Any)
+
+normalized_dpa1_env(d, D, ctx, davg, dstd) =
+    excluded_rows((env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd, ctx.keep)
+excluded_rows(R, ::Nothing) = R
+excluded_rows(R, keep) = R .* keep
+
+# The type embedding of each type, tebd_dim × ntypes. Also for se_e3_tebd.
+type_embeddings(d, ps, ::Type{T}) where {T} =
     first(d.type_embedding(one_hot_types(d.ntypes, T), ps.type_embedding, NamedTuple()))
 
 one_hot_types(n, ::Type{T}) where {T} = T[i == j for i in 1:n, j in 1:n]
@@ -205,7 +226,7 @@ end
 # Generic array code, differentiable by any backend; davg and dstd are per atom here.
 function dpa1_forward(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, dstd) where {T}
     nat = size(D, 3)
-    R = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
+    R = normalized_dpa1_env(d, D, ctx, davg, dstd)
     sw = switch_weights(D, ctx.mask, d.rcut_smth, d.rcut)
     tebd = type_embeddings(d, ps, T)
     G = neighbor_embedding(d, R, sw, tebd, ctx, ps)
@@ -230,7 +251,7 @@ end
 function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
     axis, ng = d.axis_neuron, out_dims(d.embedding)
-    R = (env_matrix(D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection) .- davg) ./ dstd
+    R = normalized_dpa1_env(d, D, ctx, davg, dstd)
     sw = switch_weights(D, ctx.mask, d.rcut_smth, d.rcut)
     tebd = type_embeddings(d, ps, T)
     G, embedding_back = neighbor_embedding_pullback(d, R, sw, tebd, ctx, ps)
@@ -443,8 +464,8 @@ end
 function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
     kind = data["type"]
     tf = tensorflow || Bool(get(data, "tensorflow", false))
-    isempty(data["exclude_types"]) ||
-        throw(ArgumentError("$kind with exclude_types is not supported yet"))
+    tf && !isempty(data["exclude_types"]) &&
+        throw(ArgumentError("TensorFlow $kind models with exclude_types are not supported yet"))
     data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))
     get(data["env_mat"], "use_exp_switch", false) &&
         throw(ArgumentError("the exponential switch function is not supported yet"))
@@ -468,7 +489,8 @@ function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
                     original_nnei(data, sel), Int(data["axis_neuron"]), Int(ntypes), mode == "concat",
                     Bool(data["type_one_side"]), Bool(get(data, "smooth_type_embedding", kind == "se_atten_v2")),
                     Bool(data["concat_output_tebd"]), Float64(data["env_protection"]),
-                    tf, tf ? 1e-12 : 1e-24, tebd_net, net, strip, attention)
+                    tf, tf ? 1e-12 : 1e-24, exclusion_matrix(data["exclude_types"], ntypes),
+                    tebd_net, net, strip, attention)
     first(tebd_net.layers).in_dims == ntypes ||
         throw(ArgumentError("the type embedding takes $(first(tebd_net.layers).in_dims) types, not $ntypes"))
     vars = data["@variables"]

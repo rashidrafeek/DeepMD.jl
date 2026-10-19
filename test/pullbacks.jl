@@ -62,6 +62,7 @@ end
         gD_ref, gps_ref = Zygote.gradient(E, view(D, :, :, :), ps)
         @test gD ≈ gD_ref
         @test same_gradient(gps, gps_ref)
+        model isa DeepMDMolly.EnergyModel || continue
         # The fitting alone.
         desc = first(model.descriptor((D, ctx), ps.descriptor, st.descriptor))
         fit(desc, nps) = sum(abs2, fitting_forward(model.fitting, desc, ctx, nps))
