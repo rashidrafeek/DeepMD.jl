@@ -106,6 +106,12 @@ function finish_layer!(y::Matrix{T}, a::Matrix{T}, x::Matrix{T}, idt, ::Val{mode
 end
 
 activate!(f::F, y::Array) where {F} = (y .= f.(y))
+function activate!(f::SiLUT, y::Array{T}) where {T <: CPUFloat}
+    @inbounds @simd for i in eachindex(y)
+        y[i] = simd_silut(f, y[i])
+    end
+    return y
+end
 activate!(::typeof(identity), y::Array) = y
 function activate!(::typeof(tanh), y::Array{T}) where {T <: CPUFloat}
     @inbounds @simd for i in eachindex(y)

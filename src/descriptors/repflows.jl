@@ -116,8 +116,10 @@ end
 function edge_angle_update(l::RepFlowLayer, upd::AbstractArray{T}, edge, a_mask, a_sw, p) where {T}
     ne, nnei, nat = size(edge)
     a = l.a_sel
-    w = reshape(a_sw, 1, a, 1, nat) .* reshape(a_sw, 1, 1, a, nat)
-    reduced = reshape(sum(upd .* w; dims=2), ne, a, nat) ./ T(l.a_scale)
+    # w[k, j] = a_sw[k] a_sw[j]; the sum over k as a product for each (j, atom).
+    w = reshape(a_sw, a, 1, nat) .* reshape(a_sw, 1, a, nat)
+    upd3 = reshape(upd, ne, a, a * nat)
+    reduced = reshape(batched_mul(upd3, reshape(w, a, 1, a * nat)), ne, a, nat) ./ T(l.a_scale)
     padded = a == nnei ? reduced : cat(reduced, zeros(T, ne, nnei - a, nat); dims=2)
     if !l.smooth_edge_update
         m = reshape(a == nnei ? a_mask : vcat(a_mask, zeros(T, nnei - a, nat)), 1, nnei, nat)
@@ -259,10 +261,11 @@ function edge_linear_pullback(l::DPLayer, p, node, edge::Array{T, 3}, Pj) where 
     nnei, nat = size(edge, 2), size(edge, 3)
     Wn, We = p.weight[:, 1:nn], p.weight[:, (2nn + 1):(2nn + ne)]
     own = l.use_bias ? Wn * node .+ p.bias : Wn * node
-    z = reshape(We * reshape(edge, ne, :), :, nnei, nat) .+ reshape(own, :, 1, nat) .+ Pj
-    y = activate(l.activation, z)
+    z = reshape(We * reshape(edge, ne, :), :, nnei, nat)
+    z .+= reshape(own, :, 1, nat) .+ Pj
+    y, dy = activate_with_derivative(l.activation, z)
     function edge_linear_back(Δy)
-        Δz = Δy .* activation_derivative.(Ref(l.activation), z, y)
+        Δz = Δy .* dy
         return Wn' * reshape(sum(Δz; dims=2), :, nat), reshape(We' * reshape(Δz, :, nnei * nat), ne, nnei, nat), Δz
     end
     return y, edge_linear_back
@@ -276,11 +279,11 @@ function angle_linear_pullback(l::DPLayer, p, angle::Array{T, 4}, node, edge) wh
     Wk, Wj = W[:, (na + nn + 1):(na + nn + ne)], W[:, (na + nn + ne + 1):end]
     own = l.use_bias ? Wn * node .+ p.bias : Wn * node
     e2 = reshape(edge, ne, :)
-    z = reshape(Wa * reshape(angle, na, :), :, nsel, nsel, nat) .+ reshape(own, :, 1, 1, nat) .+
-        reshape(Wk * e2, :, nsel, 1, nat) .+ reshape(Wj * e2, :, 1, nsel, nat)
-    y = activate(l.activation, z)
+    z = reshape(Wa * reshape(angle, na, :), :, nsel, nsel, nat)
+    z .+= reshape(own, :, 1, 1, nat) .+ reshape(Wk * e2, :, nsel, 1, nat) .+ reshape(Wj * e2, :, 1, nsel, nat)
+    y, dy = activate_with_derivative(l.activation, z)
     function angle_linear_back(Δy)
-        Δz = Δy .* activation_derivative.(Ref(l.activation), z, y)
+        Δz = Δy .* dy
         nout = size(Δz, 1)
         Δedge = reshape(Wk' * reshape(sum(Δz; dims=3), nout, :) .+ Wj' * reshape(sum(Δz; dims=2), nout, :), ne, nsel, nat)
         return reshape(Wa' * reshape(Δz, nout, :), size(angle)), Wn' * reshape(sum(Δz; dims=(2, 3)), nout, nat), Δedge
@@ -317,8 +320,10 @@ end
 function edge_angle_update_pullback(l::RepFlowLayer, upd::Array{T, 4}, edge, a_mask, a_sw, p) where {T}
     ne, nnei, nat = size(edge)
     a = l.a_sel
-    w = reshape(a_sw, 1, a, 1, nat) .* reshape(a_sw, 1, 1, a, nat)
-    reduced = reshape(sum(upd .* w; dims=2), ne, a, nat) ./ T(l.a_scale)
+    # w[k, j] = a_sw[k] a_sw[j]; the sum over k as a product for each (j, atom).
+    w = reshape(a_sw, a, 1, nat) .* reshape(a_sw, 1, a, nat)
+    upd3 = reshape(upd, ne, a, a * nat)
+    reduced = reshape(batched_mul(upd3, reshape(w, a, 1, a * nat)), ne, a, nat) ./ T(l.a_scale)
     padded = a == nnei ? reduced : cat(reduced, zeros(T, ne, nnei - a, nat); dims=2)
     if !l.smooth_edge_update
         m = reshape(a == nnei ? a_mask : vcat(a_mask, zeros(T, nnei - a, nat)), 1, nnei, nat)
@@ -329,12 +334,11 @@ function edge_angle_update_pullback(l::RepFlowLayer, upd::Array{T, 4}, edge, a_m
         Δp = y_back(Δy)
         Δedge = l.smooth_edge_update ? nothing : Δp .* (1 .- m)
         l.smooth_edge_update || (Δp = Δp .* m)
-        Δr = reshape(Δp[:, 1:a, :], ne, 1, a, nat) ./ T(l.a_scale)
-        # w[k, j] = a_sw[k] a_sw[j]
-        Δw = reshape(sum(Δr .* upd; dims=1), a, a, nat)
+        Δr = reshape(Δp[:, 1:a, :] ./ T(l.a_scale), ne, 1, a * nat)
+        Δw = reshape(batched_mul(batched_transpose(upd3), Δr), a, a, nat)
         Δa_sw = reshape(sum(Δw .* reshape(a_sw, 1, a, nat); dims=2), a, nat) .+
                 reshape(sum(Δw .* reshape(a_sw, a, 1, nat); dims=1), a, nat)
-        return Δr .* w, Δedge, Δa_sw
+        return reshape(Δr, ne, 1, a, nat) .* reshape(w, 1, a, a, nat), Δedge, Δa_sw
     end
     return y, edge_angle_back
 end

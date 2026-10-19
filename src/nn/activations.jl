@@ -25,6 +25,16 @@ function (f::SiLUT)(x::T) where {T}
     return ifelse(x < t, NNlib.swish(x), tanh(slope * (x - t)) + offset)
 end
 
+# SiLUT for CPU arrays, where DPA-3 models spend much of their time: one vectorizing tanh
+# serves both branches, with the sigmoid as (1 + tanh(x / 2)) / 2 (absolute error about
+# 1e-16, so x σ(x) is accurate to about |x| 1e-16).
+@inline function simd_silut(f::SiLUT, x::T) where {T <: Union{Float32, Float64}}
+    t = T(f.threshold)
+    below = x < t
+    th = simd_tanh(ifelse(below, x / 2, T(f.slope) * (x - t)))
+    return ifelse(below, x * (1 + th) / 2, th + T(f.offset))
+end
+
 # tanh for CPU arrays. Base's scalar tanh does not vectorize and dominates the cost of
 # the embedding networks; this branch-free version does, and is accurate to about 2 ulp.
 # tanh(|x|) = -expm1(-2|x|) / (expm1(-2|x|) + 2), with expm1(y) = 2^k expm1(r) + 2^k - 1
@@ -73,6 +83,38 @@ function activate(::typeof(tanh), z::Array{T}) where {T <: Union{Float32, Float6
     return y
 end
 
+function activate(f::SiLUT, z::Array{T}) where {T <: Union{Float32, Float64}}
+    y = similar(z)
+    @inbounds @simd for i in eachindex(y, z)
+        y[i] = simd_silut(f, z[i])
+    end
+    return y
+end
+
+"""
+    activate_with_derivative(f, z) -> (f.(z), f'.(z))
+
+For the hand-written pullbacks, which then need not keep `z`.
+"""
+function activate_with_derivative(f, z::AbstractArray)
+    y = activate(f, z)
+    return y, activation_derivative.(Ref(f), z, y)
+end
+
+function activate_with_derivative(f::SiLUT, z::Array{T}) where {T <: Union{Float32, Float64}}
+    y, dy = similar(z), similar(z)
+    t, slope, offset = T(f.threshold), T(f.slope), T(f.offset)
+    @inbounds @simd for i in eachindex(z, y, dy)
+        x = z[i]
+        below = x < t
+        th = simd_tanh(ifelse(below, x / 2, slope * (x - t)))
+        s = (1 + th) / 2
+        y[i] = ifelse(below, x * s, th + offset)
+        dy[i] = ifelse(below, s * (1 + x * (1 - s)), slope * (1 - th^2))
+    end
+    return y, dy
+end
+
 activation_derivative(::typeof(tanh), z, y) = 1 - y^2
 activation_derivative(::typeof(identity), z, y) = one(y)
 activation_derivative(::typeof(NNlib.relu), z, y) = ifelse(z > 0, one(y), zero(y))
@@ -82,6 +124,10 @@ activation_derivative(::typeof(NNlib.softplus), z, y) = NNlib.sigmoid(z)
 function activation_derivative(::typeof(NNlib.swish), z, y)
     s = NNlib.sigmoid(z)
     return s * (1 + z * (1 - s))
+end
+@inline function activation_derivative(f::SiLUT, z::T, y) where {T <: Union{Float32, Float64}}
+    s = (1 + simd_tanh(z / 2)) / 2
+    return ifelse(z < T(f.threshold), s * (1 + z * (1 - s)), T(f.slope) * (1 - (y - T(f.offset))^2))
 end
 function activation_derivative(f::SiLUT, z::T, y) where {T}
     z < T(f.threshold) && return activation_derivative(NNlib.swish, z, y)
