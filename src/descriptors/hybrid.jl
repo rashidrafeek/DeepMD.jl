@@ -28,6 +28,7 @@ neighbor_specs(d::DescrptHybrid) = Tuple(d.specs)
 output_dim(d::DescrptHybrid) = sum(output_dim, d.descriptors)
 max_width(d::DescrptHybrid) = maximum(max_width, d.descriptors)
 values_per_atom(d::DescrptHybrid) = maximum(values_per_atom, d.descriptors)
+message_passing(d::DescrptHybrid) = any(message_passing, d.descriptors)
 
 LuxCore.initialparameters(rng::AbstractRNG, d::DescrptHybrid) =
     map(sub -> LuxCore.initialparameters(rng, sub), d.descriptors)
@@ -37,7 +38,8 @@ LuxCore.initialstates(rng::AbstractRNG, d::DescrptHybrid) =
 (d::DescrptHybrid)((D, ctx), ps, st) = (descriptor_forward(d, D, ctx, ps, st), st)
 
 # The slots of one descriptor.
-sub_context(ctx, slots) = (; ctx..., mask=ctx.mask[slots, :], neighbor_types=ctx.neighbor_types[slots, :])
+sub_context(ctx, slots) =
+    (; ctx..., mask=ctx.mask[slots, :], neighbor_types=ctx.neighbor_types[slots, :], index=ctx.index[slots, :])
 ChainRulesCore.@non_differentiable sub_context(::Any, ::Any)
 
 function descriptor_forward(d::DescrptHybrid, D, ctx, ps, st)

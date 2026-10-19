@@ -83,6 +83,10 @@ function activation_derivative(::typeof(NNlib.swish), z, y)
     s = NNlib.sigmoid(z)
     return s * (1 + z * (1 - s))
 end
+function activation_derivative(f::SiLUT, z::T, y) where {T}
+    z < T(f.threshold) && return activation_derivative(NNlib.swish, z, y)
+    return T(f.slope) * (1 - (y - T(f.offset))^2)
+end
 activation_derivative(f, z, y) = ForwardDiff.derivative(f, z)
 
 function ChainRulesCore.rrule(::typeof(activate), f, z::AbstractArray)

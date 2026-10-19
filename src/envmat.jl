@@ -24,6 +24,20 @@ second derivatives.
 end
 
 """
+    exp_switch_weight(r, rmin, rmax)
+
+deepmd-kit's exponential switch (`use_exp_switch`): `exp(-exp(20 (r - rmin) / rmin))`,
+with `r` clamped to `[0, rmax]`. It is small but not zero at `rmax`.
+"""
+@inline function exp_switch_weight(r::T, rmin, rmax) where {T}
+    d = clamp(r, zero(T), T(rmax))
+    return exp(-exp(T(20) / T(rmin) * (d - T(rmin))))
+end
+
+switch_weight(r, rmin, rmax, exp_switch::Bool) =
+    exp_switch ? exp_switch_weight(r, rmin, rmax) : smooth_weight(r, rmin, rmax)
+
+"""
     slot_distances(D, mask)
 
 Neighbor distances (1 × nnei × natoms), 1 for padding (where `mask`, shaped like the
@@ -36,18 +50,18 @@ slot_distances(D::AbstractArray{T, 3}, m) where {T} =
     sqrt.(D[1:1, :, :] .^ 2 .+ D[2:2, :, :] .^ 2 .+ D[3:3, :, :] .^ 2 .+ (1 .- m))
 
 """
-    env_matrix(D, mask, rcut_smth, rcut; protection=0, radial_only=false)
+    env_matrix(D, mask, rcut_smth, rcut; protection=0, radial_only=false, exp_switch=false)
 
 Rows `w(r) (1/(r + p), x/(r + p)², y/(r + p)², z/(r + p)²)` for displacements `D`
 (3 × nnei × natoms), or only the first component when `radial_only`. `mask` (nnei × natoms)
 is 1 for real neighbors and 0 for padding, whose rows are zero. Returns 4 (or 1) × nnei × natoms.
 """
 function env_matrix(D::AbstractArray{T, 3}, mask::AbstractMatrix, rcut_smth, rcut;
-                    protection=0, radial_only::Bool=false) where {T}
+                    protection=0, radial_only::Bool=false, exp_switch::Bool=false) where {T}
     m = reshape(mask, 1, size(mask)...)
     r = slot_distances(D, m)
     inv_r = 1 ./ (r .+ T(protection))
-    w = smooth_weight.(r, rcut_smth, rcut) .* m
+    w = switch_weight.(r, rcut_smth, rcut, exp_switch) .* m
     radial_only && return w .* inv_r
     return vcat(w .* inv_r, w .* D .* inv_r .^ 2)
 end
@@ -60,14 +74,22 @@ end
     return u^3 * (-6u^2 + 15u - 10) + 1, -30 * u^2 * (u - 1)^2 / width
 end
 
+@inline function switch_weight_and_derivative(r::T, rmin, rmax, exp_switch::Bool) where {T}
+    exp_switch || return smooth_weight_and_derivative(r, rmin, rmax)
+    a = T(20) / T(rmin)
+    e = exp(a * (clamp(r, zero(T), T(rmax)) - T(rmin)))
+    w = exp(-e)
+    return w, 0 < r < T(rmax) ? -w * e * a : zero(T)
+end
+
 """
-    env_matrix_pullback(ΔR, D, mask, rcut_smth, rcut; protection=0)
+    env_matrix_pullback(ΔR, D, mask, rcut_smth, rcut; protection=0, exp_switch=false)
 
 The gradient with respect to `D` of `sum(ΔR .* env_matrix(D, mask, ...))`; `ΔR` has 4
 rows, or 1 for the radial-only matrix.
 """
 function env_matrix_pullback(ΔR::Array{T, 3}, D::Array{T, 3}, mask::AbstractMatrix, rcut_smth,
-                             rcut; protection=0) where {T}
+                             rcut; protection=0, exp_switch::Bool=false) where {T}
     ΔD = zeros(T, size(D))
     p = T(protection)
     full = size(ΔR, 1) == 4
@@ -76,7 +98,7 @@ function env_matrix_pullback(ΔR::Array{T, 3}, D::Array{T, 3}, mask::AbstractMat
         x, y, z = D[1, k, i], D[2, k, i], D[3, k, i]
         r = sqrt(x^2 + y^2 + z^2)
         u = 1 / (r + p)
-        w, dw = smooth_weight_and_derivative(r, rcut_smth, rcut)
+        w, dw = switch_weight_and_derivative(r, rcut_smth, rcut, exp_switch)
         # t0 = w u and t1 = w u² D, with du/dr = -u² and dr/dD = D / r.
         coef = ΔR[1, k, i] * (dw * u - w * u^2)
         if full

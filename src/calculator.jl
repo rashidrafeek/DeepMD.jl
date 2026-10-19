@@ -111,7 +111,7 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
     # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).
     neighbor_types = ifelse.(nb.mask .> 0, order.types[nb.index], types[1])
     ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types, padding_type=types[1],
-           fparam=fp, aparam=ap)
+           index=nb.index, fparam=fp, aparam=ap)
     return nb, order, ctx
 end
 
@@ -177,7 +177,12 @@ function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVe
         return atomic ? (; energy, atom_energy=e[order.iperm]) : (; energy)
     end
     energy, G, e = energy_and_gradient(pot.backend, nb.D, model, ps, st, ctx)
-    fv = forces_virial(G, nb, order; atomic)
+    owners = nothing
+    if atomic && message_passing(model)
+        r = Matrix{eltype(nb.D)}(wrapped_positions(x, cell)[:, order.perm])
+        owners = (r, weighted_gradients(pot.backend, nb.D, model, ps, st, ctx, [r[a, :] for a in 1:3]))
+    end
+    fv = forces_virial(G, nb, order; atomic, owners)
     atomic || return (; energy, fv.forces, fv.virial)
     e === nothing && (e = atom_energies(model, nb.D, ctx, ps, st))
     return (; energy, fv.forces, fv.virial, atom_energy=e[order.iperm], fv.atom_virial)
@@ -230,6 +235,34 @@ end
 function energy_and_gradient(::AutoZygote, D, model, ps, st, ctx)
     energy, back = Zygote.pullback(D -> total_energy(D, model, ps, st, ctx), D)
     return energy, only(back(one(energy))), nothing
+end
+
+# Gradients with respect to D of Σᵢ w[i] eᵢ, for each weight vector w (model order).
+function weighted_gradients(::Nothing, D::Array{T, 3}, model, ps, st, ctx, weights) where {T <: CPUFloat}
+    _, back = model_pullback(model, D, ctx, ps, st)
+    return [back(Vector{T}(w)) for w in weights]
+end
+weighted_gradients(::Nothing, D, model, ps, st, ctx, weights) =
+    weighted_gradients(AutoZygote(), D, model, ps, st, ctx, weights)
+
+function weighted_gradients(backend, D, model, ps, st, ctx, weights)
+    return [DI.gradient(weighted_energy, backend, D, DI.Constant(model), DI.Constant(ps), DI.Constant(st),
+                        DI.Constant(ctx), DI.Constant(w)) for w in weights]
+end
+
+function weighted_gradients(::AutoZygote, D, model, ps, st, ctx, weights)
+    _, back = Zygote.pullback(D -> atomic_energies(model, D, ctx, ps, st), D)
+    return [only(back(w)) for w in weights]
+end
+
+weighted_energy(D, model, ps, st, ctx, w) = sum(w .* atomic_energies(model, D, ctx, ps, st))
+
+# Positions wrapped into the cell as deepmd-kit wraps them (fractional coordinates modulo 1).
+function wrapped_positions(x::AbstractMatrix, cell)
+    xT = Matrix{float(eltype(x))}(x)
+    cell === nothing && return xT
+    C = Matrix{eltype(xT)}(cell)
+    return C * mod.(C \ xT, 1)
 end
 
 # AtomsBase systems

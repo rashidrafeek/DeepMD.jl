@@ -88,8 +88,9 @@ end
     @test E(3) ≈ E0 + shift
 end
 
-# DPA-1's forces use hand-written derivatives too, so they work with Molly loaded.
-@testset "Molly with $name" for name in ("dpa1", "se_atten_v2")
+# DPA-1's, DPA-2's and DPA-3's forces use hand-written derivatives too, so they work with
+# Molly loaded.
+@testset "Molly with $name" for name in ("dpa1", "se_atten_v2", "dpa2", "dpa3_compress")
     ref = fixture_reference(name, "triclinic")
     sys = molly_system("triclinic", DeepPotential(model_path(name)))
     @test ustrip.(reduce(hcat, forces(sys))) ≈ kj_nm.(ref.forces) atol = 1e-8

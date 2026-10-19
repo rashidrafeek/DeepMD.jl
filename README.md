@@ -14,7 +14,11 @@ is needed at run time. For the Python-backed wrapper, see
   and `se_e3` (also compressed, from TensorFlow), `se_e3_tebd`, DPA-1 (`dpa1`, also
   called `se_atten`) and `se_atten_v2`, not compressed, and `hybrid` combinations of
   them. From TensorFlow graphs, `se_atten` in its default `concat` mode without
-  `smooth_type_embedding`. Not yet: the message-passing descriptors DPA-2 and DPA-3;
+  `smooth_type_embedding`;
+- the message-passing descriptors DPA-2 (`dpa2`, with or without its three-body block)
+  and DPA-3 (`dpa3`, including dynamic neighbor selection, sequential updates and the
+  exponential switch), not compressed, from `.dp` files. Not yet: DPA-3's charge and spin
+  embeddings, and DPA-4;
 - energy fitting, with `atom_ener`, frame and atomic parameters (`fparam`, `aparam`,
   with `default_fparam`) and the case embedding of multi-task models;
 - type exclusions: a descriptor's `exclude_types`, a model's `pair_exclude_types` and
@@ -32,6 +36,14 @@ In DPA-1's default `concat` mode, deepmd-kit's PyTorch and NumPy backends give t
 neighbor slots the type embedding of the structure's first atom, so the energy depends
 slightly on which atom comes first. Its TensorFlow backend gives them a zero type
 embedding instead. DeepMDMolly does the same as the backend the model comes from.
+DPA-2's first block, a DPA-1 block, does the same.
+
+In DPA-2 and DPA-3, each layer passes atom features to the neighbors, so an atom's energy
+depends on atoms beyond the cutoff. These models are evaluated on the whole structure at
+once, layer by layer. deepmd-kit's per-atom virials for them give each atom a share that
+depends on the positions of the atoms whose energies it affects, with positions wrapped
+into the cell; DeepMDMolly follows that convention, which costs three more backward
+passes when per-atom virials are requested.
 
 ## Installation
 
@@ -218,6 +230,12 @@ The models come from deepmd-kit. If you use them, please cite the papers that
   L. Zhang and H. Wang, "Pretraining of attention-based deep learning potential model for
   molecular simulation", *npj Comput. Mater.* **10**, 94 (2024),
   [doi:10.1038/s41524-024-01278-7](https://doi.org/10.1038/s41524-024-01278-7).
+- DPA-2 (`dpa2`): D. Zhang et al., "DPA-2: a large atomic model as a multi-task learner",
+  *npj Comput. Mater.* **10**, 293 (2024),
+  [doi:10.1038/s41524-024-01493-2](https://doi.org/10.1038/s41524-024-01493-2).
+- DPA-3 (`dpa3`): D. Zhang et al., "A Graph Neural Network for the Era of Large Atomistic
+  Models", *npj Comput. Mater.* (2026),
+  [doi:10.1038/s41524-026-02146-2](https://doi.org/10.1038/s41524-026-02146-2).
 
 ## License
 

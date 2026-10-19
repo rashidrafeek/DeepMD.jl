@@ -35,7 +35,8 @@ end
 # The forces' derivatives, hand-written for every descriptor, against Zygote on the generic
 # code. large_cubic has neighbors just inside the cutoff, where DPA-1's derivative through
 # the neighbor directions is sensitive to rounding.
-@testset "force derivatives: $name" for name in SUPPORTED_MODELS
+@testset "force derivatives: $name" for name in [setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_MODELS);
+                                                  ZYGOTE_MESSAGE_PASSING]
     model, ps, st = load_model(model_path(name))
     pot = DeepPotential(model, ps, st)
     for config in fixture_configs()
@@ -48,7 +49,21 @@ end
     end
 end
 
-@testset "model pullbacks: $name" for name in SUPPORTED_MODELS
+# The hand-written code of message-passing models has its own forward pass, on chunks of
+# atoms; the generic code (for Zygote and other backends) must give the same energies.
+@testset "message passing: generic code, $name" for name in [MESSAGE_PASSING_MODELS; ENERGY_ONLY_MODELS]
+    model, ps, st = load_model(model_path(name))
+    pot = DeepPotential(model, ps, st)
+    for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
+        e, _ = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
+        @test DeepMDMolly.atomic_energies(model, view(nb.D, :, :, :), ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
+    end
+end
+
+# Message-passing models have no rrules: both arrays take the generic code.
+@testset "model pullbacks: $name" for name in setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_MODELS)
     model, ps, st = load_model(model_path(name))
     pot = DeepPotential(model, ps, st)
     # single_type leaves two types without atoms, and their networks unused.

@@ -40,6 +40,28 @@ end
     end
 end
 
+# Energies against deepmd-kit's NumPy backend, forces against finite differences (and in
+# test/pullbacks.jl against the generic code's energies).
+@testset "fixtures: $name (energies)" for name in ENERGY_ONLY_MODELS
+    pot = DeepPotential(model_path(name); skin=0.0)
+    @testset "$config" for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        ref = fixture_reference(name, config)
+        r = evaluate(pot, x, cell, types; atomic=true)
+        @test r.energy ≈ ref.energy atol = 1e-10
+        @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
+        config in ("triclinic", "cluster") || continue
+        h = 1e-5
+        E(x) = evaluate(pot, x, cell, types; forces=false).energy
+        for (a, i) in ((2, 3), (1, 8), (3, 12))
+            xp, xm = copy(x), copy(x)
+            xp[a, i] += h
+            xm[a, i] -= h
+            @test r.forces[a, i] ≈ -(E(xp) - E(xm)) / 2h atol = 1e-8
+        end
+    end
+end
+
 @testset "frame and atomic parameters" begin
     (; x, cell, types) = fixture_config("triclinic")
     ref = fixture_reference("se_e2_a_fparam", "triclinic")
@@ -66,8 +88,8 @@ end
 
 @testset "unsupported models fail cleanly" begin
     tree = read_dp(model_path("se_e2_a"))["model"]
-    tree["descriptor"]["type"] = "dpa3"
-    @test_throws "descriptor \"dpa3\" is not supported" DeepMDMolly.build_model(tree, Float64)
+    tree["descriptor"]["type"] = "dpa4"
+    @test_throws "descriptor \"dpa4\" is not supported" DeepMDMolly.build_model(tree, Float64)
     # Only deepmd-kit's TensorFlow backend implements tot_ener_zero, but a .dp file
     # converted from such a model keeps the flag.
     tree = read_dp(model_path("se_e2_a"))["model"]

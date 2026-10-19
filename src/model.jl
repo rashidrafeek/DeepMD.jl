@@ -45,6 +45,7 @@ EnergyModel(descriptor, fitting, type_map) =
                 fill(false, length(type_map)))
 
 neighbor_specs(m::EnergyModel) = neighbor_specs(m.descriptor)
+message_passing(m::EnergyModel) = message_passing(m.descriptor)
 # The fitting that takes the frame and atomic parameters, if any.
 parameter_fitting(m::EnergyModel) = m.fitting
 float_type(::EnergyModel, ps) = eltype(first(first(ps.fitting.nets)).weight)
@@ -76,7 +77,18 @@ function model_pullback(m::EnergyModel, D::Array{<:CPUFloat, 3}, ctx, ps, st)
     return e, Δe -> back_desc(back_fit(exclude_atoms(m.atom_excluded, Δe, ctx.types)))
 end
 
-# Each atom's energy depends only on its own neighbor slots, so the model can be
+"""
+    message_passing(descriptor or model)
+
+Whether an atom's descriptor depends on its neighbors' own neighbors, as in DPA-2 and
+DPA-3, whose layers pass features between neighboring atoms. Such models are evaluated on
+the whole structure at once, with `ctx.index` (nnei × natoms) giving the atom in each
+neighbor slot.
+"""
+message_passing(d) = false
+message_passing(::AbstractEnergyModel) = false
+
+# Otherwise each atom's energy depends only on its own neighbor slots, so the model can be
 # evaluated on chunks of atoms independently. Chunks small enough for the activations to
 # stay in cache avoid the large temporary arrays that otherwise dominate the run time (in
 # allocation and garbage collection), and they run in parallel.
@@ -102,18 +114,25 @@ function chunk_context(ctx, atoms)
     t = ctx.types[first(atoms)]
     ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
     return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges,
-              neighbor_types=ctx.neighbor_types[:, atoms], ctx.padding_type, ctx.fparam,
-              aparam=ctx.aparam === nothing ? nothing : ctx.aparam[:, atoms])
+              neighbor_types=ctx.neighbor_types[:, atoms], ctx.padding_type, index=ctx.index[:, atoms],
+              ctx.fparam, aparam=ctx.aparam === nothing ? nothing : ctx.aparam[:, atoms])
 end
 
 """
     chunked_energies(model, D, ctx, ps, st; gradient=true) -> (atom_energies, ∂E/∂D)
 
 Per-atom energies and, with `gradient`, the gradient of the total energy with respect to
-`D`, from the hand-written derivatives, evaluated chunk by chunk on all threads.
+`D`, from the hand-written derivatives, evaluated chunk by chunk on all threads. Models
+with message passing take the whole structure, and their descriptors split the work.
 """
 function chunked_energies(m::AbstractEnergyModel, D::Array{T, 3}, ctx, ps, st;
                           gradient::Bool=true) where {T <: CPUFloat}
+    if message_passing(m)
+        # The forward pass of the derivative splits the work on threads.
+        e, back = model_pullback(m, D, ctx, ps, st)
+        gradient || return e, nothing
+        return e, back(ones(T, size(D, 3)))
+    end
     e = Vector{T}(undef, size(D, 3))
     G = gradient ? similar(D) : nothing
     with_one_blas_thread() do
@@ -167,6 +186,8 @@ const DESCRIPTOR_BUILDERS = Dict{String, Function}(
     "se_at" => build_se_e3,
     "se_a_3be" => build_se_e3,
     "se_e3_tebd" => build_se_e3_tebd,
+    "dpa2" => build_dpa2,
+    "dpa3" => build_dpa3,
     "hybrid" => build_hybrid,
     "dpa1" => build_dpa1,
     "se_atten" => build_dpa1,

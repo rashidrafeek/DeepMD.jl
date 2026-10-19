@@ -211,6 +211,8 @@ function zbl_weights_pullback(m::LinearModel, D::Array{T, 3}, mask) where {T}
     return w, zbl_back
 end
 
+message_passing(m::LinearModel) = any(message_passing, m.models)
+
 function atomic_energies(m::LinearModel, D, ctx, ps, st)
     es = [atomic_energies(m.models[k], view(D, :, m.slots[k], :), sub_context(ctx, m.slots[k]), ps[k], st.models[k])
           for k in eachindex(m.slots)]

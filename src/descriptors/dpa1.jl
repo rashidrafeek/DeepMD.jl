@@ -138,9 +138,10 @@ ChainRulesCore.@non_differentiable one_hot_types(::Any, ::Any)
 
 # The smooth switch of each neighbor slot (nnei × natoms), zero for padding: the weight in
 # env_matrix.
-function switch_weights(D::AbstractArray{T, 3}, mask::AbstractMatrix, rcut_smth, rcut) where {T}
+function switch_weights(D::AbstractArray{T, 3}, mask::AbstractMatrix, rcut_smth, rcut;
+                        exp_switch::Bool=false) where {T}
     r = dropdims(slot_distances(D, reshape(mask, 1, size(mask)...)); dims=1)
-    return smooth_weight.(r, rcut_smth, rcut) .* mask
+    return switch_weight.(r, rcut_smth, rcut, exp_switch) .* mask
 end
 
 # Unit directions from the normalized environment matrix, zero for padding, with a floor
@@ -414,13 +415,14 @@ function slot_directions_pullback!(ΔR::Array{T, 3}, Δdirs::Array{T, 3}, R::Arr
     return ΔR
 end
 
-# Adds the gradient through switch_weights to ΔD.
-function switch_pullback!(ΔD::Array{T, 3}, Δsw::Matrix{T}, D::Array{T, 3}, mask, rcut_smth, rcut) where {T}
-    @inbounds for i in axes(D, 3), k in axes(D, 2)
+# Adds the gradient through switch_weights to ΔD (for the slots of Δsw, the first of D's).
+function switch_pullback!(ΔD::Array{T, 3}, Δsw::Matrix{T}, D::Array{T, 3}, mask, rcut_smth, rcut;
+                         exp_switch::Bool=false) where {T}
+    @inbounds for i in axes(Δsw, 2), k in axes(Δsw, 1)
         (iszero(mask[k, i]) || iszero(Δsw[k, i])) && continue
         x, y, z = D[1, k, i], D[2, k, i], D[3, k, i]
         r = sqrt(x^2 + y^2 + z^2)
-        c = Δsw[k, i] * last(smooth_weight_and_derivative(r, rcut_smth, rcut)) / r
+        c = Δsw[k, i] * last(switch_weight_and_derivative(r, rcut_smth, rcut, exp_switch)) / r
         ΔD[1, k, i] += c * x
         ΔD[2, k, i] += c * y
         ΔD[3, k, i] += c * z

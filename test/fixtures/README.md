@@ -25,7 +25,7 @@ Running the tests needs no Python. No upstream model data is included.
 ## Models
 
 All models use type map `["O", "H", "C"]`, rcut 4 Å, rcut_smth 0.5 Å, Float64,
-residual time-step layers, and a 32-32-32 energy fitting net.
+residual time-step layers, and a 32-32-32 energy fitting net (16-16 for DPA-2 and DPA-3).
 
 | Model | Descriptor |
 |---|---|
@@ -48,6 +48,17 @@ residual time-step layers, and a 32-32-32 energy fitting net.
 | `se_e3_tebd_strip` | same in strip mode, smooth, with `exclude_types = [[1, 2]]` |
 | `dpa1_zbl` | DP+ZBL: a DPA-1 model and the ZBL table, switched between σ = 1.0 and 1.6 Å |
 | `dpa1_linear` | a linear combination of a DPA-1 model (weight 0.7) and the ZBL table (0.3) |
+| `dpa2` | DPA-2: repinit (sel 54, embedding 4-8-16, concat) and 3 repformer layers (3 Å, sel 28, g1 16, g2 8) with every update, `res_avg` |
+| `dpa2_three_body` | same with the three-body block (3 Å, sel 28), strip mode, `type_one_side`, `add_tebd_to_repinit_out`, `direct_dist`, `res_residual`, the convolution and self MLP inside the MLP, no attention gate, no `concat_output_tebd` |
+| `dpa2_rough` | `smooth = false`, strip mode, `res_incr`, no g1 ⊗ g1 update, `exclude_types = [[0, 1]]`; the model has `pair_exclude_types = [[2, 2]]` |
+| `dpa2_zbl` | DP+ZBL with a DPA-2 model (2 repformer layers) |
+| `dpa3` | DPA-3: 3 repflow layers (nodes 16, edges 8 within 4 Å and sel 54, angles 6 within 3 Å and sel 28), `res_residual`, `concat_output_tebd` |
+| `dpa3_compress` | as in deepmd-kit's DPA-3 examples: angle inputs compressed by splitting (rate 1, edge rate 2), edges from distances, exponential switch, `silut:3.0` |
+| `dpa3_variant` | angle inputs compressed by linear maps (rate 2), 2 edge messages per node, without `optim_update` or `smooth_edge_update`, `exclude_types = [[1, 2]]`; the model has `pair_exclude_types = [[0, 0]]` and `atom_exclude_types = [2]` |
+| `dpa3_dynamic` | `use_dynamic_sel` with `sel_reduce_factor = 4` |
+| `dpa3_sequential` | `sequential_update` |
+| `dpa3_no_angle` | `update_angle = false` |
+| `dpa3_res_avg`, `dpa3_res_incr` | `res_avg` updates; `res_incr` without angle updates. Energies only (see below) |
 
 With `atom_ener`, deepmd-kit subtracts the fitting network's output for a zero descriptor:
 for O and C in `se_e2_a_atom_ener`, and, as the fitting has mixed types, for all types in
@@ -61,6 +72,14 @@ combined models' energies come from the PyTorch backend only: in deepmd-kit 3.2 
 backend leaves out each model's own output bias, or fails, and the PyTorch backend reads
 linear models only under the type name `linear_ener`, which the generator writes. deepmd-kit 3.2's PyTorch models with `atom_ener` fail on every
 evaluation after the first, so the generator loads them again for each one.
+
+deepmd-kit 3.2's PyTorch backend fails to compile DPA-3 models whose update style is not
+`res_residual`, so `dpa3_res_avg` and `dpa3_res_incr` have only the NumPy backend's
+energies and per-atom energies; the tests check their forces against Zygote and finite
+differences. It also gets the width of the compressed angle inputs wrong unless `a_dim`
+is a multiple of twice `a_compress_rate` (hence `a_dim = 8` in `dpa3_variant`). For
+`dpa2_rough` on `dense_overflow`, the NumPy backend's energy differs from the PyTorch
+backend's by 3.5e-4 eV; DeepMDMolly agrees with the PyTorch backend.
 
 The descriptor statistics (`davg`, `dstd`) and output biases (`bias_atom_e`,
 `out_bias`) are random and nonzero so they affect the results. They keep the
@@ -86,9 +105,12 @@ indexing.
 Each `models/<model>/<structure>` group has `energy`, `force` (natoms × 3),
 `virial` (3 × 3), `atom_energy`, `atom_virial` (natoms × 3 × 3) from the
 PyTorch backend. `energy_dpmodel` is the same energy from the NumPy backend,
-which returns NaN for forces and virials. The two energies agree to 1.4e-14 eV,
-and the generator checks forces against central differences (worst error
-1.3e-9 eV/Å).
+which returns NaN for forces and virials. The two energies agree to 1.4e-14 eV (except
+for `dpa2_rough`, see above), and the generator checks forces against central differences
+(worst error 1.3e-9 eV/Å, except for the DP+ZBL models, up to 4e-8 eV/Å with their
+energies of hundreds of eV, and `dpa2`, up to 2e-6 eV/Å: there the difference quotient's
+error shrinks as the square of the step, as it should, but the random-weight model's third
+derivatives are large).
 
 Units are Å, eV, eV/Å; the virial is in eV and is not divided by volume.
 Arrays are stored row-major, so Julia's HDF5.jl reads them with reversed axes:

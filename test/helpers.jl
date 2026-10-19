@@ -5,9 +5,18 @@ const FIXTURES = joinpath(@__DIR__, "fixtures")
 const REFERENCES = joinpath(FIXTURES, "references.h5")
 model_path(name) = joinpath(FIXTURES, "models", "$name.dp")
 
+# DPA-2 and DPA-3, whose layers pass messages between neighbors.
+const MESSAGE_PASSING_MODELS = ["dpa2", "dpa2_three_body", "dpa2_rough", "dpa2_zbl", "dpa3", "dpa3_compress",
+                                "dpa3_variant", "dpa3_dynamic", "dpa3_sequential", "dpa3_no_angle"]
 const SUPPORTED_MODELS = ["se_e2_a", "se_e2_a_two_side", "se_e2_r", "se_e3", "dpa1", "se_atten_v2",
                           "hybrid", "se_e2_a_atom_ener", "dpa1_atom_ener", "se_e2_a_exclude", "se_e2_r_exclude",
-                          "se_e3_exclude", "dpa1_exclude", "se_e3_tebd", "se_e3_tebd_strip", "dpa1_zbl", "dpa1_linear"]
+                          "se_e3_exclude", "dpa1_exclude", "se_e3_tebd", "se_e3_tebd_strip", "dpa1_zbl", "dpa1_linear",
+                          MESSAGE_PASSING_MODELS...]
+# Models with only deepmd-kit's NumPy energies: its PyTorch backend fails to compile them.
+const ENERGY_ONLY_MODELS = ["dpa3_res_avg", "dpa3_res_incr"]
+# Zygote takes a minute or two and a few hundred MB to compile each message-passing model,
+# so only these are differentiated with it.
+const ZYGOTE_MESSAGE_PASSING = ["dpa2", "dpa3_variant"]
 # Models with frame or atomic parameters, given with each structure's reference.
 const PARAMETER_MODELS = ["se_e2_a_fparam", "dpa1_default_fparam"]
 
@@ -34,9 +43,9 @@ fixture_configs() = h5open(f -> sort(keys(f["configs"])), REFERENCES)
 function fixture_reference(model, config)
     h5open(REFERENCES) do f
         g = f["models/$model/$config"]
-        (; energy=read(g["energy"]), forces=read(g["force"]), virial=read(g["virial"]),
-           atom_energy=vec(read(g["atom_energy"])), atom_virial=read(g["atom_virial"]),
-           fparam=haskey(g, "fparam") ? read(g["fparam"]) : nothing,
-           aparam=haskey(g, "aparam") ? read(g["aparam"]) : nothing)
+        optional(key) = haskey(g, key) ? read(g[key]) : nothing
+        (; energy=read(g["energy"]), forces=optional("force"), virial=optional("virial"),
+           atom_energy=vec(read(g["atom_energy"])), atom_virial=optional("atom_virial"),
+           fparam=optional("fparam"), aparam=optional("aparam"))
     end
 end

@@ -14,22 +14,29 @@ energy_at(pot, x, cell, types) = evaluate(pot, x, cell, types; forces=false).ene
         fd = -(energy_at(pot, xp, cell, types) - energy_at(pot, xm, cell, types)) / 2h
         @test r.forces[a, i] ≈ fd atol = 1e-8
     end
-    # Under a strain x -> (I + ε) x of positions and cell, W = -(∂E/∂ε)ᵀ.
-    W_fd = zeros(3, 3)
-    for a in 1:3, b in 1:3
-        ε = zeros(3, 3)
-        ε[a, b] = h
-        Ep = energy_at(pot, (I + ε) * x, (I + ε) * cell, types)
-        Em = energy_at(pot, (I - ε) * x, (I - ε) * cell, types)
-        W_fd[b, a] = -(Ep - Em) / 2h
+    # Under a strain x -> (I + ε) x of positions and cell, W = -(∂E/∂ε)ᵀ. The central
+    # differences with steps h and h/2 are combined to cancel their h² errors (dpa2's third
+    # derivative along these strains is about 1e4 eV).
+    function strain_difference(h)
+        W = zeros(3, 3)
+        for a in 1:3, b in 1:3
+            ε = zeros(3, 3)
+            ε[a, b] = h
+            Ep = energy_at(pot, (I + ε) * x, (I + ε) * cell, types)
+            Em = energy_at(pot, (I - ε) * x, (I - ε) * cell, types)
+            W[b, a] = -(Ep - Em) / 2h
+        end
+        return W
     end
+    W_fd = (4 .* strain_difference(h / 2) .- strain_difference(h)) ./ 3
     # The difference quotient's error grows with the energy, hundreds of eV with a ZBL table.
     @test r.virial ≈ W_fd atol = 1e-8 rtol = 1e-8
 end
 
 @testset "AD backends agree with the built-in derivatives" begin
     (; x, cell, types) = fixture_config("triclinic")
-    for name in SUPPORTED_MODELS
+    # One message-passing model, whose per-atom virials take three more gradients.
+    for name in [setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_MODELS); "dpa3_compress"]
         r = evaluate(DeepPotential(model_path(name)), x, cell, types; atomic=true)
         rz = evaluate(DeepPotential(model_path(name); backend=AutoZygote()), x, cell, types; atomic=true)
         @test rz.energy ≈ r.energy rtol = 1e-12
@@ -91,6 +98,31 @@ end
     # Errors.
     @test_throws ArgumentError evaluate(pot, x, cell, fill(4, size(x, 2)))
     @test_throws DimensionMismatch evaluate(pot, x, cell, types[1:end-1])
+end
+
+# deepmd-kit's per-atom virials of message-passing models depend on the positions wrapped
+# into the cell, which moving an atom by a lattice vector leaves alone.
+@testset "message passing: invariances, $name" for name in ("dpa2", "dpa3")
+    (; x, cell, types) = fixture_config("small_cubic")
+    n = size(x, 2)
+    θ = 0.7
+    Q = [cos(θ) -sin(θ) 0; sin(θ) cos(θ) 0; 0 0 1]
+    pot = DeepPotential(model_path(name); skin=0.0)
+    r = evaluate(pot, x, cell, types; atomic=true)
+    rq = evaluate(pot, Q * x, Q * cell, types)
+    @test rq.energy ≈ r.energy rtol = 1e-12
+    @test rq.forces ≈ Q * r.forces atol = 1e-10
+    @test rq.virial ≈ Q * r.virial * Q' atol = 1e-10
+    p = [1; 1 .+ randperm(Xoshiro(3), n - 1)]
+    rp = evaluate(pot, x[:, p], cell, types[p]; atomic=true)
+    @test rp.energy ≈ r.energy rtol = 1e-12
+    @test rp.forces ≈ r.forces[:, p] atol = 1e-10
+    @test rp.atom_virial ≈ r.atom_virial[:, :, p] atol = 1e-10
+    xs = copy(x)
+    xs[:, 2] .+= cell[:, 1] .- 2 .* cell[:, 3]
+    rs = evaluate(pot, xs, cell, types; atomic=true)
+    @test rs.forces ≈ r.forces atol = 1e-10
+    @test rs.atom_virial ≈ r.atom_virial atol = 1e-10
 end
 
 @testset "DPA-1 invariances and the first atom" begin
