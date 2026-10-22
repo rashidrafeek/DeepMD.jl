@@ -59,6 +59,7 @@ residual time-step layers, and a 32-32-32 energy fitting net (16-16 for DPA-2 an
 | `dpa3_sequential` | `sequential_update` |
 | `dpa3_no_angle` | `update_angle = false` |
 | `dpa3_res_avg`, `dpa3_res_incr` | `res_avg` updates; `res_incr` without angle updates. Energies only (see below) |
+| `dpa3_charge_spin` | the embedding of a structure's total charge and spin multiplicity (`add_chg_spin_ebd`, default `[0, 1]`), evaluated with a random charge in [-2, 2] and multiplicity in [1, 3] for each structure but `triclinic`, which takes the default; the references store each structure's `charge_spin` |
 
 With `atom_ener`, deepmd-kit subtracts the fitting network's output for a zero descriptor:
 for O and C in `se_e2_a_atom_ener`, and, as the fitting has mixed types, for all types in

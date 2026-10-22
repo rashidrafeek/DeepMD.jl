@@ -19,8 +19,9 @@ NeighborCache{T}() where {T} =
     NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, 0, nothing, zero(T), ReentrantLock())
 
 """
-    DeepPotential(path; precision=Float64, backend=nothing, skin=1.0, fparam=nothing, aparam=nothing)
-    DeepPotential(model, ps, st; backend=nothing, skin=1.0, fparam=nothing, aparam=nothing)
+    DeepPotential(path; precision=Float64, backend=nothing, skin=1.0, fparam=nothing, aparam=nothing,
+                  charge_spin=nothing)
+    DeepPotential(model, ps, st; backend=nothing, skin=1.0, fparam=nothing, aparam=nothing, charge_spin=nothing)
 
 A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file or a
 TensorFlow frozen model (`.pb`, compressed or not); convert PyTorch models with
@@ -34,8 +35,9 @@ works as a general interaction in Molly through the package extension.
   Distributions) is loaded on Julia 1.13, so keep the default with Molly.
 - `skin` (Å): candidate neighbors are found within `rcut + skin` and reused until an atom
   moves more than `skin / 2` or the cell changes. Use 0 to search on every call.
-- `fparam`, `aparam`: the frame and atomic parameters for models that take them (see
-  [`evaluate`](@ref)), used when a call does not give its own, as in Molly simulations.
+- `fparam`, `aparam`, `charge_spin`: the frame and atomic parameters, and the total charge
+  and spin multiplicity, for models that take them (see [`evaluate`](@ref)), used when a
+  call does not give its own, as in Molly simulations.
 
 Calls on one `DeepPotential` are serialized by a lock; use separate potentials to evaluate
 structures concurrently.
@@ -48,14 +50,15 @@ struct DeepPotential{M <: AbstractEnergyModel, P, S, B, T}
     skin::T
     fparam::Any
     aparam::Any
+    charge_spin::Any
     cache::NeighborCache{T}
 end
 
 function DeepPotential(model::AbstractEnergyModel, ps, st; backend=nothing, skin::Real=1.0, fparam=nothing,
-                       aparam=nothing)
+                       aparam=nothing, charge_spin=nothing)
     T = float_type(model, ps)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
-    return DeepPotential(model, ps, st, backend, T(skin), fparam, aparam, NeighborCache{T}())
+    return DeepPotential(model, ps, st, backend, T(skin), fparam, aparam, charge_spin, NeighborCache{T}())
 end
 
 DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
@@ -64,9 +67,12 @@ DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kw
 type_map(pot::DeepPotential) = pot.model.type_map
 cutoff(pot::DeepPotential) = cutoff(pot.model)
 
+# Universal models' type maps (all 118 elements) are shortened to their ends.
 function Base.show(io::IO, pot::DeepPotential)
-    print(io, "DeepPotential(", model_name(pot.model), ", type_map=",
-          type_map(pot), ", rcut=", cutoff(pot), ")")
+    tm = type_map(pot)
+    types = length(tm) <= 10 ? repr(tm) :
+            "[" * join(repr.(tm[1:3]), ", ") * ", …, " * repr(tm[end]) * "] ($(length(tm)) types)"
+    print(io, "DeepPotential(", model_name(pot.model), ", type_map=", types, ", rcut=", cutoff(pot), ")")
 end
 
 same_cell(a, b) = a === nothing ? b === nothing : (b !== nothing && a == b)
@@ -96,12 +102,13 @@ function current_neighbors!(cache::NeighborCache{T}, x::AbstractMatrix, cell, rc
 end
 
 function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
-                 fparam=pot.fparam, aparam=pot.aparam)
+                 fparam=pot.fparam, aparam=pot.aparam, charge_spin=pot.charge_spin)
     size(x, 1) == 3 || throw(DimensionMismatch("coordinates must be a 3 × natoms matrix"))
     length(types) == size(x, 2) || throw(DimensionMismatch("need one type per atom"))
     cell === nothing || size(cell) == (3, 3) || throw(DimensionMismatch("cell must be 3 × 3"))
     order = AtomOrder(types, ntypes(pot.model))
     fp, ap = parameter_inputs(parameter_fitting(pot.model), fparam, aparam, order)
+    cs = charge_spin_input(charge_spin_embedding(pot.model), charge_spin)
     specs = neighbor_specs(pot.model)
     nb = lock(pot.cache.lock) do
         xu, cand = current_neighbors!(pot.cache, x, cell, cutoff(pot), pot.skin)
@@ -111,7 +118,7 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
     # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).
     neighbor_types = ifelse.(nb.mask .> 0, order.types[nb.index], types[1])
     ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types, padding_type=types[1],
-           index=nb.index, fparam=fp, aparam=ap)
+           index=nb.index, fparam=fp, aparam=ap, charge_spin=cs)
     return nb, order, ctx
 end
 
@@ -150,7 +157,8 @@ function parameter_inputs(f::EnergyFitting, fparam, aparam, order::AtomOrder)
 end
 
 """
-    evaluate(pot, coords, cell, types; forces=true, atomic=false, fparam=pot.fparam, aparam=pot.aparam)
+    evaluate(pot, coords, cell, types; forces=true, atomic=false, fparam=pot.fparam, aparam=pot.aparam,
+             charge_spin=pot.charge_spin)
 
 Evaluate `pot` on one structure, in deepmd-kit's units (Å, eV):
 
@@ -160,7 +168,10 @@ Evaluate `pot` on one structure, in deepmd-kit's units (Å, eV):
 - `fparam`: for models with frame parameters, their values (a vector), or `nothing` for
   the model's `default_fparam`;
 - `aparam`: for models with atomic parameters, a matrix with `numb_aparam` rows and one
-  column per atom (or a vector, for one parameter per atom).
+  column per atom (or a vector, for one parameter per atom);
+- `charge_spin`: for models with a charge and spin embedding (DPA-3's `add_chg_spin_ebd`),
+  the structure's total charge and spin multiplicity, two integers such as `(0, 1)`, or
+  `nothing` for the model's `default_chg_spin`.
 
 Returns `(; energy, forces, virial)` with forces 3 × natoms and the virial
 `W = Σ r ⊗ f` (3 × 3, not divided by the volume). With `atomic = true`, also
@@ -168,8 +179,9 @@ Returns `(; energy, forces, virial)` with forces 3 × natoms and the virial
 energies.
 """
 function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
-                  forces::Bool=true, atomic::Bool=false, fparam=pot.fparam, aparam=pot.aparam)
-    nb, order, ctx = prepare(pot, x, cell, types; fparam, aparam)
+                  forces::Bool=true, atomic::Bool=false, fparam=pot.fparam, aparam=pot.aparam,
+                  charge_spin=pot.charge_spin)
+    nb, order, ctx = prepare(pot, x, cell, types; fparam, aparam, charge_spin)
     (; model, ps, st) = pot
     if !forces
         e = atom_energies(model, nb.D, ctx, ps, st)
@@ -292,9 +304,11 @@ with_force_units(F) = [SVector{3}(F[:, i]) * u"eV/Å" for i in axes(F, 2)]
 AtomsCalculators.energy_unit(::DeepPotential) = u"eV"
 AtomsCalculators.length_unit(::DeepPotential) = u"Å"
 
-# The frame and atomic parameters of a call (keywords fparam and aparam), or the potential's.
+# The frame and atomic parameters and the charge and spin of a call (keywords fparam,
+# aparam and charge_spin), or the potential's.
 call_params(pot::DeepPotential, kwargs) =
-    (; fparam=get(kwargs, :fparam, pot.fparam), aparam=get(kwargs, :aparam, pot.aparam))
+    (; fparam=get(kwargs, :fparam, pot.fparam), aparam=get(kwargs, :aparam, pot.aparam),
+       charge_spin=get(kwargs, :charge_spin, pot.charge_spin))
 
 AtomsCalculators.potential_energy(sys::AbstractSystem, pot::DeepPotential; kwargs...) =
     evaluate(sys, pot; forces=false, call_params(pot, kwargs)...).energy * u"eV"

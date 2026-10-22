@@ -38,6 +38,11 @@ LuxCore.initialstates(rng::AbstractRNG, d::DescrptHybrid) =
 (d::DescrptHybrid)((D, ctx), ps, st) = (descriptor_forward(d, D, ctx, ps, st), st)
 
 # The slots of one descriptor.
+function charge_spin_embedding(d::DescrptHybrid)
+    embeddings = [c for c in map(charge_spin_embedding, d.descriptors) if c !== nothing]
+    return isempty(embeddings) ? nothing : first(embeddings)
+end
+
 sub_context(ctx, slots) =
     (; ctx..., mask=ctx.mask[slots, :], neighbor_types=ctx.neighbor_types[slots, :], index=ctx.index[slots, :])
 ChainRulesCore.@non_differentiable sub_context(::Any, ::Any)

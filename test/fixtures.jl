@@ -40,6 +40,22 @@ end
     end
 end
 
+@testset "fixtures: $name" for name in CHARGE_SPIN_MODELS
+    pot = DeepPotential(model_path(name))
+    @testset "$config" for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        ref = fixture_reference(name, config)
+        @test (ref.charge_spin === nothing) == (config == "triclinic")
+        r = evaluate(pot, x, cell, types; atomic=true, ref.charge_spin)
+        @test r.energy ≈ ref.energy atol = 1e-10
+        @test r.forces ≈ ref.forces atol = 1e-10
+        @test r.virial ≈ ref.virial atol = 1e-10
+        @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
+        @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
+        @test evaluate(pot, x, cell, types; forces=false, ref.charge_spin).energy ≈ r.energy
+    end
+end
+
 # Energies against deepmd-kit's NumPy backend, forces against finite differences (and in
 # test/pullbacks.jl against the generic code's energies).
 @testset "fixtures: $name (energies)" for name in ENERGY_ONLY_MODELS
@@ -86,6 +102,24 @@ end
     @test evaluate(pot, x, cell, types; fparam=[0.0, 0.0]).energy != e
 end
 
+@testset "charge and spin" begin
+    (; x, cell, types) = fixture_config("small_cubic")
+    pot = DeepPotential(model_path("dpa3_charge_spin"))
+    @test DeepMDMolly.charge_spin_embedding(pot.model).default == (0, 1)
+    e = evaluate(pot, x, cell, types).energy
+    @test evaluate(pot, x, cell, types; charge_spin=(0, 1)).energy == e
+    @test evaluate(pot, x, cell, types; charge_spin=[0.0, 1.0]).energy == e
+    e_ion = evaluate(pot, x, cell, types; charge_spin=(1, 2)).energy
+    @test e_ion != e
+    # Given to the potential, as Molly needs.
+    @test evaluate(DeepPotential(model_path("dpa3_charge_spin"); charge_spin=(1, 2)), x, cell, types).energy == e_ion
+    @test_throws "charge must be an integer in [-100, 100)" evaluate(pot, x, cell, types; charge_spin=(100, 1))
+    @test_throws "charge must be an integer" evaluate(pot, x, cell, types; charge_spin=(0.5, 1))
+    @test_throws "multiplicity must be an integer in [0, 100)" evaluate(pot, x, cell, types; charge_spin=(0, -1))
+    @test_throws DimensionMismatch evaluate(pot, x, cell, types; charge_spin=[0])
+    @test_throws "no charge and spin" evaluate(DeepPotential(model_path("dpa3")), x, cell, types; charge_spin=(0, 1))
+end
+
 @testset "unsupported models fail cleanly" begin
     tree = read_dp(model_path("se_e2_a"))["model"]
     tree["descriptor"]["type"] = "dpa4"
@@ -101,6 +135,7 @@ end
     model, ps, st = load_model(model_path("se_e2_a"))
     @test model.type_map == ["O", "H", "C"]
     @test DeepMDMolly.cutoff(model) == 4.0
+    @test repr(DeepPotential(model_path("se_e2_a"))) == "DeepPotential(DescrptSeA, type_map=[\"O\", \"H\", \"C\"], rcut=4.0)"
     @test DeepMDMolly.neighbor_specs(model) == (DeepMDMolly.NeighborSpec(4.0, [16, 28, 10], false),)
     @test size(st.descriptor.davg) == (4, 54, 3)
     @test length(ps.descriptor.embeddings) == 3

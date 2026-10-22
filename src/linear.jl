@@ -146,6 +146,10 @@ function parameter_fitting(m::LinearModel)
     fittings = [f for f in map(parameter_fitting, m.models) if f !== nothing]
     return isempty(fittings) ? nothing : first(fittings)
 end
+function charge_spin_embedding(m::LinearModel)
+    embeddings = [c for c in map(charge_spin_embedding, m.models) if c !== nothing]
+    return isempty(embeddings) ? nothing : first(embeddings)
+end
 float_type(m::LinearModel, ps) = float_type(first(m.models), first(ps))
 model_name(m::LinearModel) = (m.zbl === nothing ? "Linear(" : "DPZBL(") * join(map(model_name, m.models), ", ") * ")"
 values_per_atom(m::LinearModel) = maximum(values_per_atom, m.models)

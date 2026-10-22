@@ -48,6 +48,9 @@ neighbor_specs(m::EnergyModel) = neighbor_specs(m.descriptor)
 message_passing(m::EnergyModel) = message_passing(m.descriptor)
 # The fitting that takes the frame and atomic parameters, if any.
 parameter_fitting(m::EnergyModel) = m.fitting
+# The descriptor's embedding of the structure's charge and spin, if any (DPA-3).
+charge_spin_embedding(d) = nothing
+charge_spin_embedding(m::EnergyModel) = charge_spin_embedding(m.descriptor)
 float_type(::EnergyModel, ps) = eltype(first(first(ps.fitting.nets)).weight)
 model_name(m::EnergyModel) = string(nameof(typeof(m.descriptor)))
 
@@ -115,7 +118,7 @@ function chunk_context(ctx, atoms)
     ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
     return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges,
               neighbor_types=ctx.neighbor_types[:, atoms], ctx.padding_type, index=ctx.index[:, atoms],
-              ctx.fparam, aparam=ctx.aparam === nothing ? nothing : ctx.aparam[:, atoms])
+              ctx.fparam, aparam=ctx.aparam === nothing ? nothing : ctx.aparam[:, atoms], ctx.charge_spin)
 end
 
 """

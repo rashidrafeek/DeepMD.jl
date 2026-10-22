@@ -19,6 +19,9 @@ const ENERGY_ONLY_MODELS = ["dpa3_res_avg", "dpa3_res_incr"]
 const ZYGOTE_MESSAGE_PASSING = ["dpa2", "dpa3_variant"]
 # Models with frame or atomic parameters, given with each structure's reference.
 const PARAMETER_MODELS = ["se_e2_a_fparam", "dpa1_default_fparam"]
+# DPA-3 with a charge and spin embedding, evaluated with each structure's (charge,
+# multiplicity) but triclinic's, the default.
+const CHARGE_SPIN_MODELS = ["dpa3_charge_spin"]
 
 """
     fixture_config(name) -> (; x, cell, types, description)
@@ -39,13 +42,14 @@ fixture_configs() = h5open(f -> sort(keys(f["configs"])), REFERENCES)
 
 # HDF5.jl reverses deepmd-kit's row-major axes, which turns its f ⊗ r virials into the
 # r ⊗ f convention used here, so the arrays compare directly. With the evaluation's frame
-# and atomic parameters, if any (aparam reads as nap × natoms).
+# and atomic parameters and its charge and multiplicity, if any (aparam reads as
+# nap × natoms).
 function fixture_reference(model, config)
     h5open(REFERENCES) do f
         g = f["models/$model/$config"]
         optional(key) = haskey(g, key) ? read(g[key]) : nothing
         (; energy=read(g["energy"]), forces=optional("force"), virial=optional("virial"),
            atom_energy=vec(read(g["atom_energy"])), atom_virial=optional("atom_virial"),
-           fparam=optional("fparam"), aparam=optional("aparam"))
+           fparam=optional("fparam"), aparam=optional("aparam"), charge_spin=optional("charge_spin"))
     end
 end

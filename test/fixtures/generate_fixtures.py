@@ -224,6 +224,13 @@ MESSAGE_PASSING_OPTIONS = {
     "dpa2_rough": {"pair_exclude_types": [[2, 2]]},
     "dpa3_variant": {"pair_exclude_types": [[0, 0]], "atom_exclude_types": [2]},
 }
+# DPA-3 with an embedding of the structure's total charge and spin multiplicity, evaluated
+# with a random (charge, multiplicity) for each structure but triclinic, which takes the
+# default.
+CHARGE_SPIN = {
+    "dpa3_charge_spin": {"type": "dpa3", "repflow": REPFLOW, "add_chg_spin_ebd": True, "default_chg_spin": [0, 1],
+                         "concat_output_tebd": True, "seed": 48},
+}
 
 
 def zbl_table(path):
@@ -389,13 +396,15 @@ class FreshPot:
         return DeepPot(self.path).eval(*args, **kwargs)
 
 
-def evaluate(pot, cfg, params=None):
+def evaluate(pot, cfg, params=None, charge_spin=None):
     cell = None if cfg["cell"] is None else cfg["cell"].reshape(1, 9)
     kw = {} if params is None else {"fparam": params[0].reshape(1, -1), "aparam": params[1].reshape(1, -1)}
+    if charge_spin is not None:
+        kw["charge_spin"] = np.array([charge_spin], dtype=float)
     return pot.eval(cfg["coord"].reshape(1, -1), cell, cfg["atype"], atomic=True, **kw)
 
 
-def check_forces(pot, cfg, force, rng, params=None, h=1e-5):
+def check_forces(pot, cfg, force, rng, params=None, h=1e-5, charge_spin=None):
     """Central differences on a few coordinates, to confirm the reference."""
     worst = 0.0
     for _ in range(3):
@@ -404,7 +413,7 @@ def check_forces(pot, cfg, force, rng, params=None, h=1e-5):
         for sign in (1, -1):
             moved = dict(cfg, coord=cfg["coord"].copy())
             moved["coord"][i, k] += sign * h
-            energies.append(evaluate(pot, moved, params)[0].item())
+            energies.append(evaluate(pot, moved, params, charge_spin)[0].item())
         worst = max(worst, abs(-(energies[0] - energies[1]) / (2 * h) - force[i, k]))
     return worst
 
@@ -453,7 +462,10 @@ def main():
             name: {"type_map": TYPE_MAP, "descriptor": descriptor, "fitting_net": FITTING_SMALL,
                    **MESSAGE_PASSING_OPTIONS.get(name, {})}
             for name, descriptor in MESSAGE_PASSING.items()
-        } | MESSAGE_PASSING_COMBINED
+        } | MESSAGE_PASSING_COMBINED | {
+            name: {"type_map": TYPE_MAP, "descriptor": descriptor, "fitting_net": FITTING_SMALL}
+            for name, descriptor in CHARGE_SPIN.items()
+        }
         for model_name, config in configs_all.items():
             # The pair table is read from the temporary directory.
             cwd = os.getcwd()
@@ -494,6 +506,9 @@ def main():
                 if model_name in PARAMS:
                     nfp, nap = PARAMS[model_name]
                     params = (rng.normal(size=nfp), rng.normal(size=(len(cfg["atype"]), nap)))
+                charge_spin = None
+                if model_name in CHARGE_SPIN and name != "triclinic":
+                    charge_spin = [int(rng.integers(-2, 3)), int(rng.integers(1, 4))]
                 if pot_pt is None:
                     e, _, _, ae, _ = evaluate(pot_dp, cfg, params)
                     result = group.create_group(name)
@@ -501,12 +516,14 @@ def main():
                     result["atom_energy"] = ae.reshape(-1)
                     print(f"  {name:15s} E = {e.item(): .6f}  (NumPy backend only)")
                     continue
-                e, f, v, ae, av = evaluate(pot_pt, cfg, params)
-                e_dp = np.nan if pot_dp is None else evaluate(pot_dp, cfg, params)[0].item()
-                fd_error = check_forces(pot_pt, cfg, f[0], rng, params)
+                e, f, v, ae, av = evaluate(pot_pt, cfg, params, charge_spin)
+                e_dp = np.nan if pot_dp is None else evaluate(pot_dp, cfg, params, charge_spin)[0].item()
+                fd_error = check_forces(pot_pt, cfg, f[0], rng, params, charge_spin=charge_spin)
                 result = group.create_group(name)
                 if params is not None:
                     result["fparam"], result["aparam"] = params
+                if charge_spin is not None:
+                    result["charge_spin"] = charge_spin
                 result["energy"] = e.item()
                 if pot_dp is not None:
                     result["energy_dpmodel"] = e_dp

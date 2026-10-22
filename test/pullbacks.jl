@@ -51,7 +51,8 @@ end
 
 # The hand-written code of message-passing models has its own forward pass, on chunks of
 # atoms; the generic code (for Zygote and other backends) must give the same energies.
-@testset "message passing: generic code, $name" for name in [MESSAGE_PASSING_MODELS; ENERGY_ONLY_MODELS]
+@testset "message passing: generic code, $name" for name in [MESSAGE_PASSING_MODELS; ENERGY_ONLY_MODELS;
+                                                              CHARGE_SPIN_MODELS]
     model, ps, st = load_model(model_path(name))
     pot = DeepPotential(model, ps, st)
     for config in fixture_configs()

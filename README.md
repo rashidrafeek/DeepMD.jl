@@ -16,9 +16,9 @@ is needed at run time. For the Python-backed wrapper, see
   them. From TensorFlow graphs, `se_atten` in its default `concat` mode without
   `smooth_type_embedding`;
 - the message-passing descriptors DPA-2 (`dpa2`, with or without its three-body block)
-  and DPA-3 (`dpa3`, including dynamic neighbor selection, sequential updates and the
-  exponential switch), not compressed, from `.dp` files. Not yet: DPA-3's charge and spin
-  embeddings, and DPA-4;
+  and DPA-3 (`dpa3`, including dynamic neighbor selection, sequential updates, the
+  exponential switch and the embedding of a structure's charge and spin multiplicity),
+  not compressed, from `.dp` files. Not yet: DPA-4;
 - energy fitting, with `atom_ener`, frame and atomic parameters (`fparam`, `aparam`,
   with `default_fparam`) and the case embedding of multi-task models;
 - type exclusions: a descriptor's `exclude_types`, a model's `pair_exclude_types` and
@@ -96,6 +96,26 @@ The Molly interface loads with `using Molly`.
   `sum(sel)` neighbors of any type. DeepMDMolly follows the backend of the file. For such
   atoms, a `.dp` file made from a `.pb` (with `write_dp` or `dp convert-backend`) gives
   different results from the `.pb`, in deepmd-kit as in DeepMDMolly.
+
+### Pretrained models
+
+deepmd-kit's pretrained models, such as DPA-3.1-3M, DPA-3.2-5M, DPA-3.3-1M and DPA-2.4-7M
+on [Hugging Face](https://huggingface.co/deepmodelingcommunity), are multi-task models
+with one fitting network (branch) per training dataset. Freeze the branch for your
+system with deepmd-kit (`dp --pt show DPA-3.1-3M.pt model-branch` lists them) and
+convert it:
+
+```bash
+dp --pt freeze -c DPA-3.1-3M.pt -o omat24.pth --model-branch Omat24
+dp convert-backend omat24.pth omat24.dp
+```
+
+The `.dp` file loads like any other model, with all 118 elements in its type map.
+These models are stored in single precision, which deepmd-kit evaluates them in;
+`DeepPotential` evaluates them in Float64 unless given `precision=Float32`. DPA-3.2-5M
+takes a structure's total charge and spin multiplicity as frame parameters,
+`fparam=[charge, multiplicity]`, and DPA-3.3-1M as `charge_spin=(charge, multiplicity)`;
+both default to a neutral singlet, `(0, 1)`.
 
 ## Usage
 
