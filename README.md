@@ -218,8 +218,12 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 `test/fixtures` holds models with random weights, a small trained model and small
 TensorFlow models (plain and compressed), with reference outputs from deepmd-kit, so the
 tests need no Python. One test reruns the fixture comparison on 4 threads in a
-subprocess. Enzyme takes minutes to install and compile, so it is not a test dependency;
-its tests run separately, in a temporary environment that the script makes:
+subprocess. The tests take about 17 minutes on a laptop, mostly compiling. With the
+environment variable `DEEPMDMOLLY_EXTENDED_TESTS=true`, checks that mostly repeat others
+run too (Zygote on more message-passing models, every model through an AD backend, every
+model on 4 threads), for about 2 minutes more. Enzyme takes minutes to install and
+compile, so it is not a test dependency; its tests run separately, in a temporary
+environment that the script makes:
 
 ```bash
 julia test/enzyme.jl

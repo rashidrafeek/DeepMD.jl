@@ -21,9 +21,11 @@
     end
 end
 
+# Zygote with the frame and atomic parameters; dpa1_default_fparam's default takes the same
+# code.
 @testset "fixtures: $name" for name in PARAMETER_MODELS
     pot = DeepPotential(model_path(name))
-    zygote = DeepPotential(model_path(name); backend=AutoZygote())
+    zygote = EXTENDED || name == "se_e2_a_fparam" ? DeepPotential(model_path(name); backend=AutoZygote()) : nothing
     @testset "$config" for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
         ref = fixture_reference(name, config)
@@ -34,6 +36,7 @@ end
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
         @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
         @test evaluate(pot, x, cell, types; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
+        zygote === nothing && continue
         rz = evaluate(zygote, x, cell, types; ref.fparam, ref.aparam)
         @test rz.energy ≈ r.energy rtol = 1e-12
         @test rz.forces ≈ r.forces atol = 1e-12

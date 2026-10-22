@@ -1,13 +1,19 @@
 # Multithreaded evaluation must give the single-threaded results. The other tests run on
 # however many threads the test process has, often one, so this runs the fixture
-# comparison in a separate process with four.
+# comparison in a separate process with four. The process compiles each model afresh, so
+# by default the message-passing models are one DPA-2 and one DPA-3, which share their
+# threaded code with the others. They run their layers on chunks of atoms: one or two for
+# the smaller structures, 3 to 8 for large_cubic and dense_overflow, so they take only those.
+const THREADED_MODELS = EXTENDED ? SUPPORTED_MODELS : [setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_MODELS); "dpa2"; "dpa3"]
+const THREADED_CONFIGS = Dict(name => EXTENDED || name ∉ MESSAGE_PASSING_MODELS ? fixture_configs() :
+                                      ["large_cubic", "dense_overflow"] for name in THREADED_MODELS)
 
 const THREADED_CHECK = """
 using DeepMDMolly, HDF5
 fixtures = $(repr(FIXTURES))
 worst = 0.0
 h5open(joinpath(fixtures, "references.h5")) do f
-    for model in $(repr(SUPPORTED_MODELS)), config in keys(f["configs"])
+    for (model, configs) in $(repr(THREADED_CONFIGS)), config in configs
         g = f["configs/\$config"]
         x, types = read(g["coord"]), read(g["atype"]) .+ 1
         cell = haskey(g, "cell") ? read(g["cell"]) : nothing

@@ -33,10 +33,17 @@ energy_at(pot, x, cell, types) = evaluate(pot, x, cell, types; forces=false).ene
     @test r.virial ≈ W_fd atol = 1e-8 rtol = 1e-8
 end
 
+# "force derivatives" (test/pullbacks.jl) compares every model's gradient with Zygote's;
+# this checks the forces, virials and per-atom values computed from it, so by default one
+# model for each way they are computed: atom and pair exclusions and linear models. The
+# extended tests add a message-passing model, whose per-atom virials take three more
+# gradients (Zygote takes about 2 minutes to compile it).
+const AD_BACKEND_MODELS = EXTENDED ? [setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_MODELS); "dpa3_compress"] :
+                          ["se_e2_a", "se_e2_a_exclude", "dpa1_exclude", "dpa1_zbl"]
+
 @testset "AD backends agree with the built-in derivatives" begin
     (; x, cell, types) = fixture_config("triclinic")
-    # One message-passing model, whose per-atom virials take three more gradients.
-    for name in [setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_MODELS); "dpa3_compress"]
+    for name in AD_BACKEND_MODELS
         r = evaluate(DeepPotential(model_path(name)), x, cell, types; atomic=true)
         rz = evaluate(DeepPotential(model_path(name); backend=AutoZygote()), x, cell, types; atomic=true)
         @test rz.energy ≈ r.energy rtol = 1e-12
