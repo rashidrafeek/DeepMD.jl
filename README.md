@@ -117,6 +117,14 @@ takes a structure's total charge and spin multiplicity as frame parameters,
 `fparam=[charge, multiplicity]`, and DPA-3.3-1M as `charge_spin=(charge, multiplicity)`;
 both default to a neutral singlet, `(0, 1)`.
 
+`precision=Float32` makes them 1.6 to 1.9 times faster, with less memory. Memory limits
+the system size: the DPA-3 models keep every layer's features for the forces, about
+0.2 MB per atom and layer in single precision. On a laptop (6 threads, 4.5 GB), the largest
+SrTiO₃ supercells that fit took, per force evaluation in single precision, 49 s for 2560
+atoms with DPA-3.3-1M, 32 s for 1080 atoms with DPA-3.1-3M, 21 s for 625 atoms with
+DPA-3.2-5M and 49 s for 3645 atoms with DPA-2.4-7M (2.1 GB). deepmd-kit 3.2's PyTorch
+backend, on the same machine, ran out of memory at 320, 135, 40 and 625 atoms.
+
 ## Usage
 
 ### AtomsCalculators

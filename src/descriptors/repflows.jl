@@ -56,9 +56,10 @@ embedding through the activation. The output is the last layer's nodes. With
 
 Neighbors whose pair of types is `excluded` count as empty slots.
 
-Parameters: `edge_embd`, `angle_embd` and `layers` (a tuple). State: `davg` and `dstd`.
+Parameters: `edge_embd`, `angle_embd` and `layers`. State: `davg` and `dstd`. The layers are
+vectors, not tuples, so that the compiled code does not depend on the number of layers.
 """
-struct DescrptBlockRepflows{F, EE <: DPLayer, AE <: DPLayer, L <: Tuple}
+struct DescrptBlockRepflows{F, EE <: DPLayer, AE <: DPLayer, L <: AbstractVector}
     rcut::Float64
     rcut_smth::Float64
     nnei::Int
@@ -257,17 +258,17 @@ end
 
 function build_repflows(args::AbstractDict, vars::AbstractDict, ntypes::Integer, excluded, protection, act,
                         ::Type{T}) where {T}
-    built = Tuple(build_repflow_layer(l, T) for l in vars["repflow_layers"])
+    built = [build_repflow_layer(l, T) for l in vars["repflow_layers"]]
     edge_embd, edge_ps = linear_layer(vars["edge_embd"], T; activation=Bool(args["edge_init_use_dist"]) ? identity : act)
     angle_embd, angle_ps = linear_layer(vars["angle_embd"], T)
     b = DescrptBlockRepflows(Float64(args["e_rcut"]), Float64(args["e_rcut_smth"]), Int(args["e_sel"]),
                              Float64(args["a_rcut"]), Float64(args["a_rcut_smth"]), Int(args["a_sel"]),
                              Float64(protection), Bool(args["use_exp_switch"]), Bool(args["edge_init_use_dist"]),
-                             excluded, act, edge_embd, angle_embd, map(first, built))
+                             excluded, act, edge_embd, angle_embd, first.(built))
     (b.a_rcut <= b.rcut && b.a_sel <= b.nnei) || throw(ArgumentError("the angle neighbors must be among the edges'"))
     st = (; davg=Array{T, 3}(vars["@variables"]["davg"]), dstd=Array{T, 3}(vars["@variables"]["dstd"]))
     size(st.davg) == (4, b.nnei, ntypes) || throw(ArgumentError("unexpected repflow davg shape $(size(st.davg))"))
-    return b, (; edge_embd=edge_ps, angle_embd=angle_ps, layers=map(last, built)), st
+    return b, (; edge_embd=edge_ps, angle_embd=angle_ps, layers=last.(built)), st
 end
 
 # Hand-written derivatives for CPU arrays, as for the repformer block (see

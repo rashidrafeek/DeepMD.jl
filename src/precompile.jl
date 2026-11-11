@@ -1,20 +1,20 @@
-# Precompilation workload: build small se_e2_a and DPA-1 models from serialized trees, as
-# `.dp` files would give, and evaluate energies and forces, so the first evaluation in a
+# Precompilation workload: build small models of each main descriptor from serialized trees,
+# as `.dp` files would give, and evaluate energies and forces, so the first evaluation in a
 # session does not wait for compilation.
 
-function toy_layer_tree(rng, n_in, n_out, activation, resnet, timestep)
-    vars = Dict{String, Any}("w" => randn(rng, n_out, n_in), "b" => randn(rng, n_out),
+function toy_layer_tree(rng, n_in, n_out, activation, resnet, timestep; bias::Bool=true)
+    vars = Dict{String, Any}("w" => randn(rng, n_out, n_in), "b" => bias ? randn(rng, n_out) : nothing,
                              "idt" => timestep ? randn(rng, n_out) : nothing)
     return Dict{String, Any}("@class" => "Layer", "activation_function" => activation,
                              "resnet" => resnet, "@variables" => vars)
 end
 
-function toy_net_tree(rng, n_in, neurons, n_out)
+function toy_net_tree(rng, n_in, neurons, n_out; activation="tanh")
     layers = Any[]
     widths = [n_in; neurons]
     for k in 1:length(neurons)
         timestep = widths[k + 1] in (widths[k], 2 * widths[k])
-        push!(layers, toy_layer_tree(rng, widths[k], widths[k + 1], "tanh", true, timestep))
+        push!(layers, toy_layer_tree(rng, widths[k], widths[k + 1], activation, true, timestep))
     end
     n_out === nothing ||
         push!(layers, toy_layer_tree(rng, widths[end], n_out, "none", false, false))
@@ -87,6 +87,126 @@ function toy_dpa1_tree(rng; strip::Bool)
     return Dict{String, Any}("@class" => "Model", "type" => "standard", "type_map" => ["A", "B"],
                              "descriptor" => descriptor, "fitting" => fitting,
                              "@variables" => Dict{String, Any}("out_bias" => zeros(1, ntypes, 1)))
+end
+
+# The linear layers of the message-passing blocks, which apply any activation themselves.
+toy_linear(rng, n_in, n_out; bias::Bool=true) = toy_layer_tree(rng, n_in, n_out, "none", false, false; bias)
+
+toy_type_embedding(rng, ntypes, width) =
+    Dict{String, Any}("embedding" => Dict{String, Any}(
+        "layers" => [toy_layer_tree(rng, ntypes, width, "linear", false, false; bias=false)]))
+
+toy_residuals(rng, n, count) = [randn(rng, n) for _ in 1:count]
+
+function toy_statistics(nnei, ntypes)
+    davg = zeros(4, nnei, ntypes)
+    davg[1, :, :] .= 0.1
+    return Dict{String, Any}("davg" => davg, "dstd" => ones(4, nnei, ntypes))
+end
+
+# A mixed-types model with a case embedding and three hidden fitting layers, as deepmd-kit's
+# pretrained models have.
+function toy_mixed_model_tree(rng, descriptor, dim_descrpt, activation; numb_fparam::Integer=0)
+    ntypes, ncase = 2, 2
+    fitting = Dict{String, Any}(
+        "type" => "ener", "dim_descrpt" => dim_descrpt, "mixed_types" => true, "exclude_types" => Any[],
+        "numb_fparam" => numb_fparam, "default_fparam" => numb_fparam == 0 ? nothing : zeros(numb_fparam),
+        "dim_case_embd" => ncase,
+        "nets" => toy_collection([toy_net_tree(rng, dim_descrpt + numb_fparam + ncase, [8, 8, 8], 1; activation)]),
+        "@variables" => Dict{String, Any}("bias_atom_e" => zeros(1, ntypes), "case_embd" => randn(rng, ncase)))
+    return Dict{String, Any}("@class" => "Model", "type" => "standard", "type_map" => ["A", "B"],
+                             "descriptor" => descriptor, "fitting" => fitting,
+                             "@variables" => Dict{String, Any}("out_bias" => zeros(1, ntypes, 1)))
+end
+
+# A DPA-3 model with the options of deepmd-kit's pretrained ones. Code compiled for it serves
+# any model with the same activation, edge embedding and charge and spin embedding.
+function toy_dpa3_tree(rng; use_dist::Bool, sequential::Bool, charge_spin::Bool, numb_fparam::Integer=0)
+    ntypes, n_dim, e_dim, a_dim, axis, e_sel, a_sel, nlayers = 2, 8, 4, 4, 2, 24, 12, 2
+    activation = "custom_silu:3.0"
+    n_angle, e_angle = a_dim, a_dim    # a_compress_rate 1, a_compress_e_rate 2
+    angle_width = a_dim + n_angle + 2 * e_angle
+    linear(n_in, n_out; bias::Bool=true) = toy_linear(rng, n_in, n_out; bias)
+    layer() = Dict{String, Any}(
+        "activation_function" => activation, "e_sel" => [e_sel], "a_sel" => a_sel, "n_dim" => n_dim, "e_dim" => e_dim,
+        "a_dim" => a_dim, "a_compress_rate" => 1, "a_compress_e_rate" => 2, "a_compress_use_split" => true,
+        "use_dynamic_sel" => true, "sel_reduce_factor" => 2.0, "update_angle" => true, "axis_neuron" => axis,
+        "n_multi_edge_message" => 1, "smooth_edge_update" => true, "sequential_update" => sequential,
+        "update_style" => "res_residual", "node_self_mlp" => linear(n_dim, n_dim),
+        "node_sym_linear" => linear((n_dim + e_dim) * axis, n_dim), "node_edge_linear" => linear(2n_dim + e_dim, n_dim),
+        "edge_self_linear" => linear(2n_dim + e_dim, e_dim), "edge_angle_linear1" => linear(angle_width, e_dim),
+        "edge_angle_linear2" => linear(e_dim, e_dim), "angle_self_linear" => linear(angle_width, a_dim),
+        "@variables" => Dict{String, Any}("n_residual" => toy_residuals(rng, n_dim, 3),
+                                          "e_residual" => toy_residuals(rng, e_dim, 2),
+                                          "a_residual" => toy_residuals(rng, a_dim, 1)))
+    descriptor = Dict{String, Any}(
+        "type" => "dpa3", "activation_function" => activation, "concat_output_tebd" => false, "exclude_types" => Any[],
+        "env_protection" => 0.0, "type_embedding" => toy_type_embedding(rng, ntypes, n_dim),
+        "repflow_args" => Dict{String, Any}(
+            "n_dim" => n_dim, "e_rcut" => 3.0, "e_rcut_smth" => 2.5, "e_sel" => e_sel, "a_rcut" => 2.5,
+            "a_rcut_smth" => 2.0, "a_sel" => a_sel, "use_exp_switch" => true, "edge_init_use_dist" => use_dist),
+        "repflow_variable" => Dict{String, Any}(
+            "edge_embd" => linear(1, e_dim), "angle_embd" => linear(1, a_dim; bias=false),
+            "repflow_layers" => [layer() for _ in 1:nlayers], "@variables" => toy_statistics(e_sel, ntypes)))
+    if charge_spin
+        merge!(descriptor, Dict{String, Any}(
+            "add_chg_spin_ebd" => true, "default_chg_spin" => [0, 1], "chg_embedding" => toy_type_embedding(rng, 20, n_dim),
+            "spin_embedding" => toy_type_embedding(rng, 10, n_dim), "mix_cs_mlp" => linear(2n_dim, n_dim)))
+    end
+    return toy_mixed_model_tree(rng, descriptor, n_dim, activation; numb_fparam)
+end
+
+# A DPA-2 model with the options of deepmd-kit's pretrained one: a three-body block, and
+# repformer layers with g2 attention (but for the last, which only updates g1).
+function toy_dpa2_tree(rng)
+    ntypes, tebd, axis, g1, g2, nsel, nsel_rf, nlayers = 2, 4, 2, 8, 4, 24, 8, 3
+    neurons, heads, hidden = [2, 4, 8], 2, 2
+    linear(n_in, n_out; bias::Bool=true) = toy_linear(rng, n_in, n_out; bias)
+    function layer(k)
+        update_g2 = k < nlayers
+        tree = Dict{String, Any}(
+            "activation_function" => "tanh", "update_chnnl_2" => update_g2, "update_g2_has_attn" => update_g2,
+            "update_h2" => false, "axis_neuron" => axis, "update_g1_has_conv" => true, "update_g1_has_drrd" => true,
+            "update_g1_has_grrg" => true, "update_g1_has_attn" => false, "update_g2_has_g1g1" => false,
+            "attn1_hidden" => hidden, "attn1_nhead" => heads, "attn2_hidden" => hidden, "attn2_nhead" => heads,
+            "attn2_has_gate" => true, "update_style" => "res_residual", "smooth" => true, "use_sqrt_nnei" => true,
+            "g1_out_conv" => true, "g1_out_mlp" => true, "ln_eps" => 1e-5, "g2_dim" => g2,
+            "linear1" => linear((g1 + g2) * axis, g1), "g1_self_mlp" => linear(g1, g1),
+            "proj_g1g2" => linear(g2, g1; bias=false),
+            "@variables" => Dict{String, Any}("g1_residual" => toy_residuals(rng, g1, 3),
+                                              "g2_residual" => toy_residuals(rng, g2, update_g2 ? 2 : 0),
+                                              "h2_residual" => Any[]))
+        update_g2 && merge!(tree, Dict{String, Any}(
+            "linear2" => linear(g2, g2),
+            "attn2g_map" => Dict{String, Any}("mapqk" => linear(g2, 2 * hidden * heads; bias=false)),
+            "attn2_mh_apply" => Dict{String, Any}("mapv" => linear(g2, g2 * heads; bias=false),
+                                                  "head_map" => linear(g2 * heads, g2)),
+            "attn2_lm" => Dict{String, Any}("@variables" => Dict{String, Any}("w" => ones(g2), "b" => zeros(g2)))))
+        return tree
+    end
+    width = neurons[end] * axis + neurons[end]
+    embeddings() = toy_collection([toy_net_tree(rng, 1 + 2tebd, neurons, nothing)])
+    env_mat = Dict{String, Any}("use_exp_switch" => false)
+    descriptor = Dict{String, Any}(
+        "type" => "dpa2", "@version" => 3, "exclude_types" => Any[], "env_protection" => 0.0, "smooth" => true,
+        "concat_output_tebd" => true, "add_tebd_to_repinit_out" => false,
+        "type_embedding" => toy_type_embedding(rng, ntypes, tebd),
+        "repinit_args" => Dict{String, Any}(
+            "nsel" => nsel, "rcut" => 3.0, "rcut_smth" => 0.5, "axis_neuron" => axis, "tebd_input_mode" => "concat",
+            "type_one_side" => false, "use_three_body" => true, "three_body_sel" => nsel_rf, "three_body_rcut" => 2.5,
+            "three_body_rcut_smth" => 2.0),
+        "repformer_args" => Dict{String, Any}(
+            "rcut" => 2.5, "rcut_smth" => 2.0, "nsel" => nsel_rf, "g1_dim" => g1, "activation_function" => "tanh",
+            "direct_dist" => false, "update_style" => "res_residual"),
+        "repinit_variable" => Dict{String, Any}("embeddings" => embeddings(), "env_mat" => env_mat,
+                                                "@variables" => toy_statistics(nsel, ntypes)),
+        "repinit_three_body_variable" => Dict{String, Any}("embeddings" => embeddings(), "env_mat" => env_mat,
+                                                           "@variables" => toy_statistics(nsel_rf, ntypes)),
+        "repformers_variable" => Dict{String, Any}("g2_embd" => linear(1, g2), "env_mat" => env_mat,
+                                                   "repformer_layers" => [layer(k) for k in 1:nlayers],
+                                                   "@variables" => toy_statistics(nsel_rf, ntypes)),
+        "g1_shape_tranform" => linear(width, g1; bias=false))
+    return toy_mixed_model_tree(rng, descriptor, g1 + tebd, "tanh")
 end
 
 # A toy deepmd-kit TensorFlow graph with the constants `read_pb` reads, as protobuf bytes.
@@ -185,6 +305,24 @@ PrecompileTools.@setup_workload begin
             pot = DeepPotential(path)
             evaluate(pot, x, cell, types)
             evaluate(pot, x, nothing, types; atomic=true)
+        end
+        # As deepmd-kit's pretrained DPA-3.3-1M, DPA-3.2-5M and DPA-3.1-3M, in the single
+        # precision they are stored in as well.
+        for (use_dist, sequential, charge_spin, numb_fparam) in ((true, true, true, 0), (true, false, false, 2),
+                                                                 (false, false, false, 0))
+            path = joinpath(mktempdir(), "toy.dp")
+            write_dp(path, Dict{String, Any}("model" => toy_dpa3_tree(rng; use_dist, sequential, charge_spin, numb_fparam)))
+            parameters = charge_spin ? (; charge_spin=(0, 1)) : numb_fparam > 0 ? (; fparam=zeros(numb_fparam)) : (;)
+            for precision in (Float64, Float32)
+                pot = DeepPotential(path; precision)
+                evaluate(pot, x, cell, types)
+                evaluate(pot, x, cell, types; parameters...)
+            end
+        end
+        path = joinpath(mktempdir(), "toy.dp")
+        write_dp(path, Dict{String, Any}("model" => toy_dpa2_tree(rng)))
+        for precision in (Float64, Float32)
+            evaluate(DeepPotential(path; precision), x, cell, types)
         end
         for compressed in (false, true)
             path = joinpath(mktempdir(), "toy.pb")

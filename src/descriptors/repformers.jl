@@ -63,9 +63,10 @@ every layer updates them. The output is the last layer's g1.
 Neighbors whose pair of types is `excluded` count as empty slots, rows of the
 environment matrix included.
 
-Parameters: `g2_embd` and `layers` (a tuple). State: `davg` and `dstd`.
+Parameters: `g2_embd` and `layers`. State: `davg` and `dstd`. The layers are vectors, not
+tuples, so that the compiled code does not depend on the number of layers.
 """
-struct DescrptBlockRepformers{F, E <: DPLayer, L <: Tuple}
+struct DescrptBlockRepformers{F, E <: DPLayer, L <: AbstractVector}
     rcut::Float64
     rcut_smth::Float64
     nnei::Int
@@ -325,15 +326,15 @@ function build_repformers(args::AbstractDict, vars::AbstractDict, ntypes::Intege
     args["update_style"] == "res_residual" || all(isempty, (get(get(l, "@variables", Dict()), "g1_residual", [])
                                                              for l in vars["repformer_layers"])) ||
         throw(ArgumentError("residual vectors without the res_residual update style"))
-    built = Tuple(build_repformer_layer(l, T) for l in vars["repformer_layers"])
+    built = [build_repformer_layer(l, T) for l in vars["repformer_layers"]]
     act = activation_function(args["activation_function"])
     g2_embd, g2_ps = linear_layer(vars["g2_embd"], T; activation=act)
     b = DescrptBlockRepformers(Float64(args["rcut"]), Float64(args["rcut_smth"]), Int(only(vcat(args["nsel"]))),
                                Float64(protection), Bool(args["direct_dist"]), excluded, act, g2_embd,
-                               map(first, built))
+                               first.(built))
     st = (; davg=Array{T, 3}(vars["@variables"]["davg"]), dstd=Array{T, 3}(vars["@variables"]["dstd"]))
     size(st.davg) == (4, b.nnei, ntypes) || throw(ArgumentError("unexpected repformer davg shape $(size(st.davg))"))
-    return b, (; g2_embd=g2_ps, layers=map(last, built)), st
+    return b, (; g2_embd=g2_ps, layers=last.(built)), st
 end
 
 # Hand-written derivatives for CPU arrays, used for forces: Zygote's version of the
