@@ -47,7 +47,9 @@ function descriptor_forward(d::DescrptSeR, D, ctx, ps, st)
                         per_atom(st.dstd, ctx.types))
 end
 
-function descriptor_pullback(d::DescrptSeR, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+device_pullback(::DescrptSeR) = true
+
+function descriptor_pullback(d::DescrptSeR, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
     desc, back = ChainRulesCore.rrule(se_r_forward, d, D, ctx, ps.embeddings,
                                       per_atom(st.davg, ctx.types), per_atom(st.dstd, ctx.types))
     return desc, Δ -> back(Δ)[3]
@@ -63,26 +65,25 @@ end
 # Generic array code, differentiable by any backend; davg and dstd are per atom here.
 function se_r_forward(d::DescrptSeR, D, ctx, eps, davg, dstd)
     R = normalized_env(d, D, ctx, davg, dstd; radial_only=true)
-    blocks = map(embedding_blocks(d, ctx)) do (net, slots, atoms)
-        (atoms, embed_sum(d.embeddings[net], eps[net], R[:, slots, atoms]))
-    end
+    blocks = ChainRulesCore.ignore_derivatives(() -> embedding_blocks(d, ctx))
+    sums = [embed_sum(d.embeddings[net], eps[net], R[:, slots, atoms]) for (net, slots, atoms) in blocks]
     if d.type_one_side
-        out = sum(last, blocks)
+        out = sum(sums)
     else
         # Blocks of one center type are consecutive, and the center types are in order.
-        out = reduce(hcat, [sum(last(b) for b in blocks if first(b) == atoms)
-                            for atoms in unique(first.(blocks))])
+        centers = ChainRulesCore.ignore_derivatives(() -> unique(map(last, blocks)))
+        out = reduce(hcat, [sum(sums[k] for k in eachindex(blocks) if last(blocks[k]) == atoms) for atoms in centers])
     end
     return out ./ (5 * sum(d.sel))
 end
 
-function ChainRulesCore.rrule(::typeof(se_r_forward), d::DescrptSeR, D::Array{T, 3}, ctx, eps,
+function ChainRulesCore.rrule(::typeof(se_r_forward), d::DescrptSeR, D::AbstractArray{T, 3}, ctx, eps,
                               davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
     ng = output_dim(d)
     scale = 5 * sum(d.sel)
     R = normalized_env(d, D, ctx, davg, dstd; radial_only=true)
-    out = zeros(T, ng, nat)
+    out = zeros_like(D, T, ng, nat)
     saved = map(embedding_blocks(d, ctx)) do (net, slots, atoms)
         g, back = net_with_pullback(d.embeddings[net], reshape(R[:, slots, atoms], 1, :), eps[net])
         view(out, :, atoms) .+= dropdims(sum(reshape(g, ng, length(slots), length(atoms)); dims=2); dims=2)
@@ -92,7 +93,7 @@ function ChainRulesCore.rrule(::typeof(se_r_forward), d::DescrptSeR, D::Array{T,
 
     function se_r_pullback(Δ)
         Δout = ChainRulesCore.unthunk(Δ) ./ scale
-        ΔR = zeros(T, 1, nnei, nat)
+        ΔR = zeros_like(D, T, 1, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]
         for (; net, slots, atoms, back) in saved
             Δg = repeat(reshape(Δout[:, atoms], ng, 1, length(atoms)), 1, length(slots), 1)

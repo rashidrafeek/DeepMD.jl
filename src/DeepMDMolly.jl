@@ -30,6 +30,7 @@ export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp
 
 include("io/dpfile.jl")
 include("io/tfgraph.jl")
+include("device.jl")
 include("nn/activations.jl")
 include("nn/layers.jl")
 include("nn/tabulated.jl")

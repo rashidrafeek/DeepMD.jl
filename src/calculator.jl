@@ -19,15 +19,20 @@ NeighborCache{T}() where {T} =
     NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, 0, nothing, zero(T), ReentrantLock())
 
 """
-    DeepPotential(path; precision=Float64, backend=nothing, skin=1.0, fparam=nothing, aparam=nothing,
+    DeepPotential(path; precision=Float64, device=nothing, backend=nothing, skin=1.0, fparam=nothing,
+                  aparam=nothing, charge_spin=nothing)
+    DeepPotential(model, ps, st; device=nothing, backend=nothing, skin=1.0, fparam=nothing, aparam=nothing,
                   charge_spin=nothing)
-    DeepPotential(model, ps, st; backend=nothing, skin=1.0, fparam=nothing, aparam=nothing, charge_spin=nothing)
 
 A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file or a
 TensorFlow frozen model (`.pb`, compressed or not); convert PyTorch models with
 `dp convert-backend`. Implements the AtomsCalculators interface, and
 works as a general interaction in Molly through the package extension.
 
+- `device`: where the model runs, given as a function that moves a CPU array to the
+  device with its element type, such as `CuArray` after `using CUDA`; `nothing` for the
+  CPU. The neighbor list and the sums giving forces and virials stay on the CPU. Use
+  `precision=Float32` on consumer GPUs, which are slow in double precision.
 - `backend`: how forces are differentiated. `nothing` (the default) uses the package's
   hand-written derivatives; alternatively a DifferentiationInterface backend such as
   `AutoZygote()`, or `AutoEnzyme(; mode=Enzyme.set_runtime_activity(Enzyme.Reverse))`
@@ -42,10 +47,11 @@ works as a general interaction in Molly through the package extension.
 Calls on one `DeepPotential` are serialized by a lock; use separate potentials to evaluate
 structures concurrently.
 """
-struct DeepPotential{M <: AbstractEnergyModel, P, S, B, T}
+struct DeepPotential{M <: AbstractEnergyModel, P, S, Dev, B, T}
     model::M
     ps::P
     st::S
+    device::Dev
     backend::B
     skin::T
     fparam::Any
@@ -54,11 +60,12 @@ struct DeepPotential{M <: AbstractEnergyModel, P, S, B, T}
     cache::NeighborCache{T}
 end
 
-function DeepPotential(model::AbstractEnergyModel, ps, st; backend=nothing, skin::Real=1.0, fparam=nothing,
-                       aparam=nothing, charge_spin=nothing)
+function DeepPotential(model::AbstractEnergyModel, ps, st; device=nothing, backend=nothing, skin::Real=1.0,
+                       fparam=nothing, aparam=nothing, charge_spin=nothing)
     T = float_type(model, ps)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
-    return DeepPotential(model, ps, st, backend, T(skin), fparam, aparam, charge_spin, NeighborCache{T}())
+    return DeepPotential(model, to_device(device, ps), to_device(device, st), device, backend, T(skin), fparam,
+                         aparam, charge_spin, NeighborCache{T}())
 end
 
 DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
@@ -182,21 +189,24 @@ function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVe
                   forces::Bool=true, atomic::Bool=false, fparam=pot.fparam, aparam=pot.aparam,
                   charge_spin=pot.charge_spin)
     nb, order, ctx = prepare(pot, x, cell, types; fparam, aparam, charge_spin)
-    (; model, ps, st) = pot
+    (; model, ps, st, device) = pot
+    D, dctx = to_device(device, nb.D), to_device(device, ctx)
     if !forces
-        e = atom_energies(model, nb.D, ctx, ps, st)
+        e = host(atom_energies(model, D, dctx, ps, st))
         energy = sum(e)
         return atomic ? (; energy, atom_energy=e[order.iperm]) : (; energy)
     end
-    energy, G, e = energy_and_gradient(pot.backend, nb.D, model, ps, st, ctx)
+    energy, G, e = energy_and_gradient(pot.backend, D, model, ps, st, dctx)
+    G, e = host(G), host(e)
     owners = nothing
     if atomic && message_passing(model)
         r = Matrix{eltype(nb.D)}(wrapped_positions(x, cell)[:, order.perm])
-        owners = (r, weighted_gradients(pot.backend, nb.D, model, ps, st, ctx, [r[a, :] for a in 1:3]))
+        Gr = weighted_gradients(pot.backend, D, model, ps, st, dctx, [to_device(device, r[a, :]) for a in 1:3])
+        owners = (r, map(host, Gr))
     end
     fv = forces_virial(G, nb, order; atomic, owners)
     atomic || return (; energy, fv.forces, fv.virial)
-    e === nothing && (e = atom_energies(model, nb.D, ctx, ps, st))
+    e === nothing && (e = host(atom_energies(model, D, dctx, ps, st)))
     return (; energy, fv.forces, fv.virial, atom_energy=e[order.iperm], fv.atom_virial)
 end
 
@@ -233,8 +243,12 @@ function energy_and_gradient(::Nothing, D::Array{<:CPUFloat, 3}, model, ps, st, 
     e, G = chunked_energies(model, D, ctx, ps, st)
     return sum(e), G, e
 end
-energy_and_gradient(::Nothing, D, model, ps, st, ctx) =
-    energy_and_gradient(AutoZygote(), D, model, ps, st, ctx)
+# On devices, the hand-written derivative where the model has one.
+function energy_and_gradient(::Nothing, D, model, ps, st, ctx)
+    on_device(D) && device_pullback(model) || return energy_and_gradient(AutoZygote(), D, model, ps, st, ctx)
+    e, G = chunked_energies(model, D, ctx, ps, st)
+    return sum(e), G, e
+end
 
 function energy_and_gradient(backend, D, model, ps, st, ctx)
     energy, G = DI.value_and_gradient(total_energy, backend, D, DI.Constant(model), DI.Constant(ps),
@@ -254,8 +268,11 @@ function weighted_gradients(::Nothing, D::Array{T, 3}, model, ps, st, ctx, weigh
     _, back = model_pullback(model, D, ctx, ps, st)
     return [back(Vector{T}(w)) for w in weights]
 end
-weighted_gradients(::Nothing, D, model, ps, st, ctx, weights) =
-    weighted_gradients(AutoZygote(), D, model, ps, st, ctx, weights)
+function weighted_gradients(::Nothing, D, model, ps, st, ctx, weights)
+    on_device(D) && device_pullback(model) || return weighted_gradients(AutoZygote(), D, model, ps, st, ctx, weights)
+    _, back = model_pullback(model, D, ctx, ps, st)
+    return [back(w) for w in weights]
+end
 
 function weighted_gradients(backend, D, model, ps, st, ctx, weights)
     return [DI.gradient(weighted_energy, backend, D, DI.Constant(model), DI.Constant(ps), DI.Constant(st),

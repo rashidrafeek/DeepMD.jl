@@ -109,7 +109,9 @@ function descriptor_forward(d::DescrptDPA1, D, ctx, ps, st)
                         per_atom(st.dstd, ctx.types))
 end
 
-function descriptor_pullback(d::DescrptDPA1, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+device_pullback(::DescrptDPA1) = true
+
+function descriptor_pullback(d::DescrptDPA1, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
     return dpa1_pullback(d, D, excluded_as_padding(d, ctx), ps, per_atom(st.davg, ctx.types),
                          per_atom(st.dstd, ctx.types))
 end
@@ -131,7 +133,8 @@ excluded_rows(R, keep) = R .* keep
 
 # The type embedding of each type, tebd_dim × ntypes. Also for se_e3_tebd.
 type_embeddings(d, ps, ::Type{T}) where {T} =
-    first(d.type_embedding(one_hot_types(d.ntypes, T), ps.type_embedding, NamedTuple()))
+    first(d.type_embedding(on_device_of(first(ps.type_embedding).weight, one_hot_types(d.ntypes, T)),
+                           ps.type_embedding, NamedTuple()))
 
 one_hot_types(n, ::Type{T}) where {T} = T[i == j for i in 1:n, j in 1:n]
 ChainRulesCore.@non_differentiable one_hot_types(::Any, ::Any)
@@ -249,7 +252,7 @@ end
 # into ΔR, Δsw and Δdirs, the gradients of the environment matrix, the switch and the
 # directions, which several stages share.
 
-function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) where {T <: CPUFloat}
+function dpa1_pullback(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
     axis, ng = d.axis_neuron, out_dims(d.embedding)
     R = normalized_dpa1_env(d, D, ctx, davg, dstd)
@@ -276,7 +279,7 @@ function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) wher
         Δgr ./= d.original_nnei
         ΔG = batched_mul(Δgr, R)
         ΔR = batched_mul(batched_transpose(Δgr), G)
-        Δsw, Δdirs = zeros(T, nnei, nat), zeros(T, 3, nnei, nat)
+        Δsw, Δdirs = zeros_like(D, T, nnei, nat), zeros_like(D, T, 3, nnei, nat)
         for back in Iterators.reverse(attention_backs)
             ΔG = back(ΔG, Δdirs, Δsw)
         end
@@ -288,7 +291,7 @@ function dpa1_pullback(d::DescrptDPA1, D::Array{T, 3}, ctx, ps, davg, dstd) wher
     return desc, dpa1_back
 end
 
-function neighbor_embedding_pullback(d::DescrptDPA1, R::Array{T, 3}, sw, tebd, ctx, ps) where {T}
+function neighbor_embedding_pullback(d::DescrptDPA1, R::AbstractArray{T, 3}, sw, tebd, ctx, ps) where {T}
     nnei, nat = size(R, 2), size(R, 3)
     s = reshape(R[1:1, :, :], 1, nnei * nat)
     if d.concat
@@ -313,7 +316,7 @@ function neighbor_embedding_pullback(d::DescrptDPA1, R::Array{T, 3}, sw, tebd, c
     return reshape(g .* hs .+ g, :, nnei, nat), strip_back
 end
 
-function attention_pullback(a::GatedAttention, G::Array{T, 3}, mask, dirs, sw, p) where {T}
+function attention_pullback(a::GatedAttention, G::AbstractArray{T, 3}, mask, dirs, sw, p) where {T}
     ng, nnei, nat = size(G)
     h = a.hidden
     X = reshape(G, ng, :)
@@ -383,7 +386,7 @@ function attention_pullback(a::GatedAttention, G::Array{T, 3}, mask, dirs, sw, p
             Δk = (Δk .- pk .* k .* sum(k .* Δk; dims=1)) ./ nk
             Δv = (Δv .- pv .* v .* sum(v .* Δv; dims=1)) ./ nv
         end
-        Δqkv = zeros(T, size(qkv3))
+        Δqkv = zeros_like(qkv3, T, size(qkv3))
         Δqkv[1:h, :, :] .= Δq
         Δqkv[(h + 1):(2h), :, :] .= Δk
         Δqkv[(2h + 1):(3h), :, :] .= Δv
@@ -415,6 +418,18 @@ function slot_directions_pullback!(ΔR::Array{T, 3}, Δdirs::Array{T, 3}, R::Arr
     return ΔR
 end
 
+# Device arrays: the same as a broadcast.
+function slot_directions_pullback!(ΔR::AbstractArray{T, 3}, Δdirs::AbstractArray{T, 3}, R::AbstractArray{T, 3},
+                                   floor) where {T}
+    u, g = R[2:4, :, :], Δdirs
+    n2 = sum(abs2, u; dims=1)
+    above = n2 .> T(floor)
+    n = sqrt.(ifelse.(above, n2, T(floor)))
+    c = ifelse.(above, sum(u .* g; dims=1) ./ n2, zero(T))
+    view(ΔR, 2:4, :, :) .+= (g .- u .* c) ./ n
+    return ΔR
+end
+
 # Adds the gradient through switch_weights to ΔD (for the slots of Δsw, the first of D's).
 function switch_pullback!(ΔD::Array{T, 3}, Δsw::Matrix{T}, D::Array{T, 3}, mask, rcut_smth, rcut;
                          exp_switch::Bool=false) where {T}
@@ -427,6 +442,17 @@ function switch_pullback!(ΔD::Array{T, 3}, Δsw::Matrix{T}, D::Array{T, 3}, mas
         ΔD[2, k, i] += c * y
         ΔD[3, k, i] += c * z
     end
+    return ΔD
+end
+
+# Device arrays: the same as a broadcast, over the slots of Δsw (the first ones of D).
+function switch_pullback!(ΔD::AbstractArray{T, 3}, Δsw::AbstractMatrix{T}, D::AbstractArray{T, 3}, mask, rcut_smth,
+                          rcut; exp_switch::Bool=false) where {T}
+    n = size(Δsw, 1)
+    Dn = D[:, 1:n, :]
+    r = sqrt.(sum(abs2, Dn; dims=1))
+    c = reshape(Δsw .* (mask .> 0), 1, size(Δsw)...) .* last.(switch_weight_and_derivative.(r, rcut_smth, rcut, exp_switch))
+    view(ΔD, :, 1:n, :) .+= ifelse.(r .> 0, c ./ r, zero(T)) .* Dn
     return ΔD
 end
 

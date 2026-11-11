@@ -78,6 +78,17 @@ function fused_layer(l::DPLayer, x::Matrix{T}, ps, keep::Bool) where {T}
     return y, a, z
 end
 
+# Device arrays: the same steps as broadcasts.
+function fused_layer(l::DPLayer, x::AbstractMatrix{T}, ps, keep::Bool) where {T}
+    z = l.use_bias ? ps.weight * x .+ ps.bias : ps.weight * x
+    a = activate(l.activation, z)
+    y = l.use_timestep ? a .* ps.idt : a
+    mode = residual_mode(l)
+    mode == 1 && (y = y .+ x)
+    mode == 2 && (y = y .+ vcat(x, x))
+    return y, a, z
+end
+
 output_derivative(f) = f isa Union{typeof(tanh), typeof(identity), typeof(NNlib.sigmoid)}
 
 # y = a .* idt + residual (y may be a), in loops over contiguous column segments.
@@ -120,7 +131,7 @@ function activate!(::typeof(tanh), y::Array{T}) where {T <: CPUFloat}
     return y
 end
 
-function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::Matrix{T}, ps) where {T <: CPUFloat}
+function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMatrix{T}, ps) where {T <: CPUFloat}
     y, a, z = fused_layer(l, x, ps, true)
     function layer_pullback(Δ)
         Δy = ChainRulesCore.unthunk(Δ)
@@ -169,7 +180,7 @@ max_width(net::DPNet) = maximum(l.out_dims for l in net.layers)
 The network output and a pullback `Δy -> (Δx, Δps)` composed from the layers' rrules,
 with `Δps` a thunk. Used by hand-written descriptor derivatives.
 """
-function net_with_pullback(net::DPNet, x::Matrix{<:CPUFloat}, ps)
+function net_with_pullback(net::DPNet, x::AbstractMatrix{<:CPUFloat}, ps)
     pullbacks = Any[]
     y = x
     for (l, p) in zip(net.layers, ps)

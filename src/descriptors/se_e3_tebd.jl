@@ -58,7 +58,9 @@ function descriptor_forward(d::DescrptSeTTebd, D, ctx, ps, st)
                              per_atom(st.dstd, ctx.types))
 end
 
-function descriptor_pullback(d::DescrptSeTTebd, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+device_pullback(::DescrptSeTTebd) = true
+
+function descriptor_pullback(d::DescrptSeTTebd, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
     return se_t_tebd_pullback(d, D, excluded_as_padding(d, ctx), ps, per_atom(st.davg, ctx.types),
                               per_atom(st.dstd, ctx.types))
 end
@@ -100,8 +102,8 @@ function se_t_tebd_forward(d::DescrptSeTTebd, D::AbstractArray{T, 3}, ctx, ps, d
     return vcat(desc, tebd[:, ctx.types])
 end
 
-# Hand-written derivative with respect to D for CPU arrays, used for forces.
-function se_t_tebd_pullback(d::DescrptSeTTebd, D::Array{T, 3}, ctx, ps, davg, dstd) where {T <: CPUFloat}
+# Hand-written derivative with respect to D for CPU and device arrays, used for forces.
+function se_t_tebd_pullback(d::DescrptSeTTebd, D::AbstractArray{T, 3}, ctx, ps, davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
     npair = nnei^2
     R = normalized_dpa1_env(d, D, ctx, davg, dstd)
@@ -130,7 +132,7 @@ function se_t_tebd_pullback(d::DescrptSeTTebd, D::Array{T, 3}, ctx, ps, davg, ds
         # Σ θ g: Δg = Δo θᵀ, and Δθ = Δoᵀ g plus the network input's gradient.
         Δg = reshape(batched_mul(Δo, batched_transpose(θq)), ng, :)
         Δθ = vec(batched_mul(batched_transpose(Δo), g3))
-        Δsw = zeros(T, nnei, nat)
+        Δsw = zeros_like(D, T, nnei, nat)
         if d.concat
             Δθ .+= view(first(back(Δg)), 1, :)
         else
@@ -145,7 +147,7 @@ function se_t_tebd_pullback(d::DescrptSeTTebd, D::Array{T, 3}, ctx, ps, davg, ds
         end
         # θ = rᵀ r: Δr = r (Δθ + Δθᵀ).
         Δθ3 = reshape(Δθ, nnei, nnei, nat)
-        ΔR = zeros(T, 4, nnei, nat)
+        ΔR = zeros_like(D, T, 4, nnei, nat)
         ΔR[2:4, :, :] .= batched_mul(r, Δθ3 .+ permutedims(Δθ3, (2, 1, 3)))
         ΔD = env_matrix_pullback(excluded_rows(ΔR, ctx.keep) ./ dstd, D, ctx.mask, d.rcut_smth, d.rcut;
                                  protection=d.protection)

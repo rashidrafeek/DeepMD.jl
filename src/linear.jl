@@ -60,6 +60,7 @@ end
 end
 
 function atomic_energies(m::PairTabModel, D, ctx, ps, st)
+    on_device(D) && return host_energies(m, D, ctx, ps, st)
     r = dropdims(slot_distances(D, reshape(ctx.mask, 1, size(ctx.mask)...)); dims=1)
     e = pair_energy.(Ref(m), r, reshape(ctx.types, 1, :), ctx.neighbor_types) .* ctx.mask
     return vec(sum(e; dims=1)) ./ 2 .+ per_atom(st.out_bias, ctx.types)
@@ -88,6 +89,13 @@ function model_pullback(m::PairTabModel, D::Array{T, 3}, ctx, ps, st) where {T <
     end
     return e, pairtab_back
 end
+
+# On devices, the table lookups run on the CPU.
+function model_pullback(m::PairTabModel, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+    e, back = model_pullback(m, host(D), to_device(Array, ctx), to_device(Array, ps), to_device(Array, st))
+    return on_device_of(D, e), Δe -> on_device_of(D, back(host(Δe)))
+end
+device_pullback(::PairTabModel) = true
 
 # `tensorflow`: the table of a TensorFlow DP+ZBL model, which takes the descriptor's
 # neighbors, selected per type.
@@ -162,7 +170,7 @@ LuxCore.initialstates(rng::AbstractRNG, m::LinearModel) =
     σ < rmin && return one(σ)
     σ >= rmax && return zero(σ)
     u = (σ - rmin) / (rmax - rmin)
-    return u^3 * (-6u^2 + 15u - 10) + 1
+    return quintic_switch(u)
 end
 
 @inline function zbl_switch_derivative(σ, rmin, rmax)
@@ -173,7 +181,7 @@ end
 
 # The ZBL weight w of each atom from its slots' displacements D and mask.
 function zbl_weights(m::LinearModel, D, mask)
-    rmin, rmax, α = m.zbl
+    rmin, rmax, α = map(eltype(D), m.zbl)
     r = dropdims(slot_distances(D, reshape(mask, 1, size(mask)...)); dims=1)
     ex = exp.(-r ./ α) .* mask
     den = vec(sum(ex; dims=1))
@@ -215,13 +223,20 @@ function zbl_weights_pullback(m::LinearModel, D::Array{T, 3}, mask) where {T}
     return w, zbl_back
 end
 
+# On devices, on the CPU: a few values per atom.
+function zbl_weights_pullback(m::LinearModel, D::AbstractArray{T, 3}, mask) where {T}
+    w, back = zbl_weights_pullback(m, host(D), host(mask))
+    return on_device_of(D, w), Δw -> on_device_of(D, back(host(Δw)))
+end
+
 message_passing(m::LinearModel) = any(message_passing, m.models)
+device_pullback(m::LinearModel) = all(device_pullback, m.models)
 
 function atomic_energies(m::LinearModel, D, ctx, ps, st)
     es = [atomic_energies(m.models[k], view(D, :, m.slots[k], :), sub_context(ctx, m.slots[k]), ps[k], st.models[k])
           for k in eachindex(m.slots)]
     if m.zbl === nothing
-        e = sum(m.weights[k] .* es[k] for k in eachindex(es))
+        e = sum(eltype(D)(m.weights[k]) .* es[k] for k in eachindex(es))
     else
         s = m.slots[m.weight_slots]
         w = zbl_weights(m, view(D, :, s, :), ctx.mask[s, :])
@@ -230,13 +245,13 @@ function atomic_energies(m::LinearModel, D, ctx, ps, st)
     return exclude_atoms(m.atom_excluded, e .+ per_atom(st.out_bias, ctx.types), ctx.types)
 end
 
-function model_pullback(m::LinearModel, D::Array{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+function model_pullback(m::LinearModel, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
     parts = [model_pullback(m.models[k], D[:, m.slots[k], :], sub_context(ctx, m.slots[k]), ps[k], st.models[k])
              for k in eachindex(m.slots)]
     es = map(first, parts)
     nat = size(D, 3)
     if m.zbl === nothing
-        weights = [fill(T(w), nat) for w in m.weights]
+        weights = [fill!(similar(D, T, nat), T(w)) for w in m.weights]
         zbl_back = nothing
     else
         s = m.slots[m.weight_slots]
@@ -247,7 +262,7 @@ function model_pullback(m::LinearModel, D::Array{T, 3}, ctx, ps, st) where {T <:
                       ctx.types)
     function linear_back(Δ)
         Δe = exclude_atoms(m.atom_excluded, Δ, ctx.types)
-        ΔD = zeros(T, size(D))
+        ΔD = zeros_like(D, T, size(D))
         for (k, (_, back)) in enumerate(parts)
             view(ΔD, :, m.slots[k], :) .+= back(Δe .* weights[k])
         end

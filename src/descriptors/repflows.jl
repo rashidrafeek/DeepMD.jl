@@ -121,9 +121,9 @@ function edge_angle_update(l::RepFlowLayer, upd::AbstractArray{T}, edge, a_mask,
     w = reshape(a_sw, a, 1, nat) .* reshape(a_sw, 1, a, nat)
     upd3 = reshape(upd, ne, a, a * nat)
     reduced = reshape(batched_mul(upd3, reshape(w, a, 1, a * nat)), ne, a, nat) ./ T(l.a_scale)
-    padded = a == nnei ? reduced : cat(reduced, zeros(T, ne, nnei - a, nat); dims=2)
+    padded = a == nnei ? reduced : cat(reduced, zeros_like(reduced, T, ne, nnei - a, nat); dims=2)
     if !l.smooth_edge_update
-        m = reshape(a == nnei ? a_mask : vcat(a_mask, zeros(T, nnei - a, nat)), 1, nnei, nat)
+        m = reshape(a == nnei ? a_mask : vcat(a_mask, zeros_like(a_mask, T, nnei - a, nat)), 1, nnei, nat)
         padded = padded .* m .+ edge .* (1 .- m)
     end
     return dense(l.layers.edge_angle_linear2, padded, p.edge_angle_linear2)
@@ -176,7 +176,8 @@ end
 ChainRulesCore.@non_differentiable angle_mask(::Any, ::Any, ::Any, ::Any)
 
 # The last slot of any atom with a neighbor (at least 1).
-last_slot(mask) = max(1, maximum((k for i in axes(mask, 2) for k in axes(mask, 1) if mask[k, i] > 0); init=0))
+last_slot(mask::Array) = max(1, maximum((k for i in axes(mask, 2) for k in axes(mask, 1) if mask[k, i] > 0); init=0))
+last_slot(mask) = max(1, maximum(axes(mask, 1) .* (mask .> 0); init=0))
 ChainRulesCore.@non_differentiable last_slot(::Any)
 
 """
@@ -271,12 +272,12 @@ function build_repflows(args::AbstractDict, vars::AbstractDict, ntypes::Integer,
     return b, (; edge_embd=edge_ps, angle_embd=angle_ps, layers=last.(built)), st
 end
 
-# Hand-written derivatives for CPU arrays, as for the repformer block (see
+# Hand-written derivatives for CPU and device arrays, as for the repformer block (see
 # repformers.jl). The neighbors' nodes enter the layers directly and through the
 # neighbor columns of node_edge_linear and edge_self_linear, so the layers gather the
 # rows of `[n; W_ne n; W_es n]` (see neighbor_rows) and send their gradients back.
 
-function edge_linear_pullback(l::DPLayer, p, node, edge::Array{T, 3}, Pj) where {T}
+function edge_linear_pullback(l::DPLayer, p, node, edge::AbstractArray{T, 3}, Pj) where {T}
     nn, ne = size(node, 1), size(edge, 1)
     nnei, nat = size(edge, 2), size(edge, 3)
     Wn, We = p.weight[:, 1:nn], p.weight[:, (2nn + 1):(2nn + ne)]
@@ -291,7 +292,7 @@ function edge_linear_pullback(l::DPLayer, p, node, edge::Array{T, 3}, Pj) where 
     return y, edge_linear_back
 end
 
-function angle_linear_pullback(l::DPLayer, p, angle::Array{T, 4}, node, edge) where {T}
+function angle_linear_pullback(l::DPLayer, p, angle::AbstractArray{T, 4}, node, edge) where {T}
     na, nn, ne = size(angle, 1), size(node, 1), size(edge, 1)
     nsel, nat = size(edge, 2), size(edge, 3)
     W = p.weight
@@ -311,7 +312,7 @@ function angle_linear_pullback(l::DPLayer, p, angle::Array{T, 4}, node, edge) wh
     return y, angle_linear_back
 end
 
-function angle_inputs_pullback(l::RepFlowLayer, node::Matrix{T}, edge::Array{T, 3}, a_mask, p) where {T}
+function angle_inputs_pullback(l::RepFlowLayer, node::AbstractMatrix{T}, edge::AbstractArray{T, 3}, a_mask, p) where {T}
     a, nat = size(a_mask, 1), size(node, 2)
     am = reshape(a_mask, 1, a, nat)
     split = l.a_compress > 0 && l.a_compress_split
@@ -324,11 +325,11 @@ function angle_inputs_pullback(l::RepFlowLayer, node::Matrix{T}, edge::Array{T, 
         node_c, edge_c = node, edge
     end
     function angle_inputs_back(Δnode_a, Δedge_a)
-        Δedge_c = zeros(T, size(edge_c))
+        Δedge_c = zeros_like(edge_c, T, size(edge_c))
         Δedge_c[:, 1:a, :] .= Δedge_a .* am
         l.a_compress == 0 && return Δnode_a, Δedge_c
         split || return n_back(Δnode_a), e_back(Δedge_c)
-        Δnode, Δedge = zeros(T, size(node)), zeros(T, size(edge))
+        Δnode, Δedge = zeros_like(node, T, size(node)), zeros_like(edge, T, size(edge))
         Δnode[1:l.n_angle_dim, :] .= Δnode_a
         Δedge[1:l.e_angle_dim, :, :] .= Δedge_c
         return Δnode, Δedge
@@ -337,16 +338,16 @@ function angle_inputs_pullback(l::RepFlowLayer, node::Matrix{T}, edge::Array{T, 
 end
 
 # edge_angle_update and its pullback Δ -> (Δupd, Δedge or nothing, Δa_sw).
-function edge_angle_update_pullback(l::RepFlowLayer, upd::Array{T, 4}, edge, a_mask, a_sw, p) where {T}
+function edge_angle_update_pullback(l::RepFlowLayer, upd::AbstractArray{T, 4}, edge, a_mask, a_sw, p) where {T}
     ne, nnei, nat = size(edge)
     a = size(a_mask, 1)
     # w[k, j] = a_sw[k] a_sw[j]; the sum over k as a product for each (j, atom).
     w = reshape(a_sw, a, 1, nat) .* reshape(a_sw, 1, a, nat)
     upd3 = reshape(upd, ne, a, a * nat)
     reduced = reshape(batched_mul(upd3, reshape(w, a, 1, a * nat)), ne, a, nat) ./ T(l.a_scale)
-    padded = a == nnei ? reduced : cat(reduced, zeros(T, ne, nnei - a, nat); dims=2)
+    padded = a == nnei ? reduced : cat(reduced, zeros_like(reduced, T, ne, nnei - a, nat); dims=2)
     if !l.smooth_edge_update
-        m = reshape(a == nnei ? a_mask : vcat(a_mask, zeros(T, nnei - a, nat)), 1, nnei, nat)
+        m = reshape(a == nnei ? a_mask : vcat(a_mask, zeros_like(a_mask, T, nnei - a, nat)), 1, nnei, nat)
         padded = padded .* m .+ edge .* (1 .- m)
     end
     y, y_back = dense_pullback(l.layers.edge_angle_linear2, padded, p.edge_angle_linear2)
@@ -364,7 +365,7 @@ function edge_angle_update_pullback(l::RepFlowLayer, upd::Array{T, 4}, edge, a_m
 end
 
 # node_updates and its pullback Δupdates -> (Δnode, Δnei_node, Δedge, Δh2, ΔPne, Δsw).
-function node_updates_pullback(l::RepFlowLayer, node::Matrix{T}, nei_node, edge, h2, Pne, mask, sw, p) where {T}
+function node_updates_pullback(l::RepFlowLayer, node::AbstractMatrix{T}, nei_node, edge, h2, Pne, mask, sw, p) where {T}
     L = l.layers
     nnei, nat = size(mask)
     self, self_back = dense_pullback(L.node_self_mlp, node, p.node_self_mlp)
@@ -414,7 +415,7 @@ One repflow layer on some atoms, given the rows `Yg` gathered from their neighbo
 neighbor_rows), and its pullback
 `(Δnode, Δedge, Δangle) -> (Δnode, ΔYg, Δedge, Δh2, Δangle, Δsw, Δa_sw)`.
 """
-function repflow_layer_pullback(l::RepFlowLayer, node::Matrix{T}, Yg, edge::Array{T, 3}, h2, angle, mask, sw,
+function repflow_layer_pullback(l::RepFlowLayer, node::AbstractMatrix{T}, Yg, edge::AbstractArray{T, 3}, h2, angle, mask, sw,
                                 a_mask, a_sw, p) where {T}
     L = l.layers
     style = l.update_style
@@ -446,7 +447,7 @@ function repflow_layer_pullback(l::RepFlowLayer, node::Matrix{T}, Yg, edge::Arra
         Δnode .+= dn
         Δedge .+= de
         ΔYg = cat(dnei, dPne, dPes; dims=1)
-        l.update_angle || return Δnode, ΔYg, Δedge, Δh2, Δa, Δsw, zeros(T, size(a_sw))
+        l.update_angle || return Δnode, ΔYg, Δedge, Δh2, Δa, Δsw, zeros_like(a_sw, T, size(a_sw))
         Δupd, de, Δa_sw = ea_back(update_gradient(style, 3, ne, p.e_residual, Δe))
         de === nothing || (Δedge .+= de)
         dang1, dna1, dea1 = upd_back(Δupd)
@@ -458,7 +459,7 @@ function repflow_layer_pullback(l::RepFlowLayer, node::Matrix{T}, Yg, edge::Arra
     return outputs, repflow_layer_back
 end
 
-function sequential_layer_pullback(l::RepFlowLayer, node::Matrix{T}, nei_node, Pne, Pes, edge, h2, angle, mask, sw,
+function sequential_layer_pullback(l::RepFlowLayer, node::AbstractMatrix{T}, nei_node, Pne, Pes, edge, h2, angle, mask, sw,
                                    a_mask, a_sw, p) where {T}
     L = l.layers
     re1, re2, ra = p.e_residual[1], p.e_residual[2], p.a_residual[1]
@@ -495,7 +496,7 @@ function sequential_layer_pullback(l::RepFlowLayer, node::Matrix{T}, nei_node, P
 end
 
 # repflow_inputs and its pullback (Δedge_input, Δh2, Δangle_input, Δsw, Δa_sw) -> ΔD.
-function repflow_inputs_pullback(b::DescrptBlockRepflows, D::Array{T, 3}, mask, davg, dstd, a) where {T}
+function repflow_inputs_pullback(b::DescrptBlockRepflows, D::AbstractArray{T, 3}, mask, davg, dstd, a) where {T}
     nnei, nat = size(mask)
     R = (env_matrix(D, mask, b.rcut_smth, b.rcut; protection=b.protection, exp_switch=b.exp_switch) .- davg) ./ dstd
     sw = switch_weights(D, mask, b.rcut_smth, b.rcut; exp_switch=b.exp_switch)
@@ -510,7 +511,7 @@ function repflow_inputs_pullback(b::DescrptBlockRepflows, D::Array{T, 3}, mask, 
     cosines = batched_mul(batched_transpose(u), u) .* (1 - T(1e-6))
     edge_input = b.edge_init_use_dist ? r .* m : R[1:1, :, :]
     function inputs_back(Δedge_input, Δh2, Δangle_input, Δsw, Δa_sw)
-        ΔR = zeros(T, 4, nnei, nat)
+        ΔR = zeros_like(D, T, 4, nnei, nat)
         ΔR[2:4, :, :] .= Δh2
         b.edge_init_use_dist || (ΔR[1:1, :, :] .= Δedge_input)
         ΔD = env_matrix_pullback(ΔR ./ dstd, D, mask, b.rcut_smth, b.rcut; protection=b.protection,
@@ -538,10 +539,10 @@ end
 """
     repflows_pullback(b, node, D, ctx, ps, davg, dstd) -> (node, pullback)
 
-The repflow block for CPU arrays and its pullback `Δ -> ΔD` (the initial nodes, type
+The repflow block and its pullback `Δ -> ΔD` (the initial nodes, type
 embeddings, do not depend on D).
 """
-function repflows_pullback(b::DescrptBlockRepflows, node_in::Matrix{T}, D_all::Array{T, 3}, ctx, ps, davg,
+function repflows_pullback(b::DescrptBlockRepflows, node_in::AbstractMatrix{T}, D_all::AbstractArray{T, 3}, ctx, ps, davg,
                            dstd) where {T}
     D, ctx, davg, dstd, nangle = trim_slots(b, D_all, ctx, davg, dstd)
     mask, index = ctx.mask, ctx.index
@@ -551,7 +552,7 @@ function repflows_pullback(b::DescrptBlockRepflows, node_in::Matrix{T}, D_all::A
     edge, edge_back = dense_pullback(b.edge_embd, edge_input, ps.edge_embd)
     angle, angle_back = dense_pullback(b.angle_embd, angle_input, ps.angle_embd)
     node = activate(b.activation, node_in)
-    chunks = layer_chunks(nat, layer_values(b, nnei, nangle))
+    chunks = layer_chunks(nat, layer_values(b, nnei, nangle), D)
     states = Any[(node, edge, angle)]
     layer_args(l, p, node, edge, angle, Y, atoms) =
         (l, node[:, atoms], neighbor_features(Y, index[:, atoms]), edge[:, :, atoms], h2[:, :, atoms],
@@ -559,45 +560,41 @@ function repflows_pullback(b::DescrptBlockRepflows, node_in::Matrix{T}, D_all::A
     for (l, p) in zip(b.layers, ps.layers)
         Y = neighbor_rows(p, node)
         nodes, edges, angles = similar(node), similar(edge), similar(angle)
-        with_one_blas_thread() do
-            Threads.@threads :dynamic for atoms in chunks
-                (n, e, ang), _ = repflow_layer_pullback(layer_args(l, p, node, edge, angle, Y, atoms)...)
-                nodes[:, atoms] .= n
-                edges[:, :, atoms] .= e
-                angles[:, :, :, atoms] .= ang
-            end
+        foreach_chunk(chunks, D) do atoms
+            (n, e, ang), _ = repflow_layer_pullback(layer_args(l, p, node, edge, angle, Y, atoms)...)
+            nodes[:, atoms] .= n
+            edges[:, :, atoms] .= e
+            angles[:, :, :, atoms] .= ang
         end
         node, edge, angle = nodes, edges, angles
         push!(states, (node, edge, angle))
     end
 
     function repflows_back(Δ)
-        Δnode = Matrix{T}(ChainRulesCore.unthunk(Δ))
-        Δedge, Δangle = zeros(T, size(edge)), zeros(T, size(angle))
-        Δh2, Δsw, Δa_sw = zeros(T, size(h2)), zeros(T, nnei, nat), zeros(T, size(a_sw))
+        Δnode = copyto!(similar(node), ChainRulesCore.unthunk(Δ))
+        Δedge, Δangle = zeros_like(edge, T, size(edge)), zeros_like(angle, T, size(angle))
+        Δh2, Δsw, Δa_sw = zeros_like(h2, T, size(h2)), zeros_like(sw, T, nnei, nat), zeros_like(a_sw, T, size(a_sw))
         for k in length(b.layers):-1:1
             l, p = b.layers[k], ps.layers[k]
             node_k, edge_k, angle_k = states[k]
             Y = neighbor_rows(p, node_k)
             Δn_out, Δe_out, Δa_out = Δnode, Δedge, Δangle
-            Δnode, Δedge, Δangle = zeros(T, size(node_k)), zeros(T, size(edge_k)), zeros(T, size(angle_k))
-            ΔYg = zeros(T, size(Y, 1), nnei, nat)
-            with_one_blas_thread() do
-                Threads.@threads :dynamic for atoms in chunks
-                    _, back = repflow_layer_pullback(layer_args(l, p, node_k, edge_k, angle_k, Y, atoms)...)
-                    dn, dY, de, dh, da, dsw, dasw = back(Δn_out[:, atoms], Δe_out[:, :, atoms], Δa_out[:, :, :, atoms])
-                    Δnode[:, atoms] .= dn
-                    ΔYg[:, :, atoms] .= dY
-                    Δedge[:, :, atoms] .= de
-                    Δangle[:, :, :, atoms] .= da
-                    Δh2[:, :, atoms] .+= dh
-                    Δsw[:, atoms] .+= dsw
-                    Δa_sw[:, atoms] .+= dasw
-                end
+            Δnode, Δedge, Δangle = zeros_like(node_k, T, size(node_k)), zeros_like(edge_k, T, size(edge_k)), zeros_like(angle_k, T, size(angle_k))
+            ΔYg = zeros_like(Y, T, size(Y, 1), nnei, nat)
+            foreach_chunk(chunks, D) do atoms
+                _, back = repflow_layer_pullback(layer_args(l, p, node_k, edge_k, angle_k, Y, atoms)...)
+                dn, dY, de, dh, da, dsw, dasw = back(Δn_out[:, atoms], Δe_out[:, :, atoms], Δa_out[:, :, :, atoms])
+                Δnode[:, atoms] .= dn
+                ΔYg[:, :, atoms] .= dY
+                Δedge[:, :, atoms] .= de
+                Δangle[:, :, :, atoms] .= da
+                Δh2[:, :, atoms] .+= dh
+                Δsw[:, atoms] .+= dsw
+                Δa_sw[:, atoms] .+= dasw
             end
-            Δnode .+= neighbor_rows_back(p, scatter_neighbors!(zeros(T, size(Y)), ΔYg, index, mask), size(node_k, 1))
+            Δnode .+= neighbor_rows_back(p, scatter_neighbors!(zeros_like(Y, T, size(Y)), ΔYg, index, mask), size(node_k, 1))
         end
-        ΔD = zeros(T, size(D_all))
+        ΔD = zeros_like(D_all, T, size(D_all))
         ΔD[:, 1:nnei, :] .= inputs_back(edge_back(Δedge), Δh2, angle_back(Δangle), Δsw, Δa_sw)
         return ΔD
     end

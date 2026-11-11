@@ -55,12 +55,14 @@ function descriptor_forward(d::DescrptHybrid, D, ctx, ps, st)
     return reduce(vcat, outs)
 end
 
-function descriptor_pullback(d::DescrptHybrid, D::Array{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+device_pullback(d::DescrptHybrid) = all(device_pullback, d.descriptors)
+
+function descriptor_pullback(d::DescrptHybrid, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
     parts = [descriptor_pullback(d.descriptors[k], D[:, d.slots[k], :], sub_context(ctx, d.slots[k]), ps[k], st[k])
              for k in eachindex(d.slots)]
     rows = cumsum([0; [size(first(part), 1) for part in parts]])
     function hybrid_pullback(Δ)
-        ΔD = zeros(T, size(D))
+        ΔD = zeros_like(D, T, size(D))
         for (k, (slots, (_, back))) in enumerate(zip(d.slots, parts))
             view(ΔD, :, slots, :) .+= back(Δ[(rows[k] + 1):rows[k + 1], :])
         end

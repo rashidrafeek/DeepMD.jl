@@ -3,35 +3,6 @@
 
 using ADTypes: AutoForwardDiff
 
-const TF_REFERENCES = joinpath(FIXTURES, "tf_reference.h5")
-const TF_MODELS = ["se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_one_side", "se_e2_a_tf_one_side_compressed",
-                   "se_atten_tf", "se_atten_tf_one_side", "se_e2_a_tf_adjusted_sel", "se_atten_tf_adjusted_sel",
-                   "se_e2_r_tf", "se_e2_r_tf_compressed", "se_e2_r_tf_one_side", "se_e2_r_tf_one_side_compressed",
-                   "se_e3_tf", "se_e3_tf_compressed", "hybrid_tf", "se_e2_a_tf_exclude", "se_e2_r_tf_exclude",
-                   "se_e2_a_tf_fparam", "se_e2_a_tf_zbl"]
-tf_model_path(name) = joinpath(FIXTURES, "models", "$name.pb")
-
-function tf_config(name)
-    h5open(TF_REFERENCES) do f
-        g = f["configs/$name"]
-        (; x=read(g["coord"]), cell=haskey(g, "cell") ? read(g["cell"]) : nothing,
-           types=read(g["atype"]) .+ 1)
-    end
-end
-
-tf_configs() = h5open(f -> sort(keys(f["configs"])), TF_REFERENCES)
-
-# With the frame and atomic parameters of the evaluation, if the model takes any.
-function tf_reference(model, config)
-    h5open(TF_REFERENCES) do f
-        g = f["models/$model/$config"]
-        (; energy=read(g["energy"]), forces=read(g["force"]), virial=read(g["virial"]),
-           atom_energy=vec(read(g["atom_energy"])), atom_virial=read(g["atom_virial"]),
-           fparam=haskey(g, "fparam") ? read(g["fparam"]) : nothing,
-           aparam=haskey(g, "aparam") ? read(g["aparam"]) : nothing)
-    end
-end
-
 @testset "TensorFlow models: $name" for name in TF_MODELS
     pot = DeepPotential(tf_model_path(name))
     @test DeepMDMolly.type_map(pot) == ["Ar", "Kr"]
@@ -56,24 +27,25 @@ end
         @test only(DeepMDMolly.neighbor_specs(model)).per_type
     end
     # cluster, lj_frame and close_pair have a pair within 0.005 Å of the cutoff. There the
-    # switch function keeps only about half its digits, rounding differently in deepmd-kit's
-    # C++ (which evaluates it in another order); with attn_dotr, that gives se_atten force
-    # differences of about 2e-11 eV/Å and virial differences of 1e-10 eV.
-    vtol = startswith(name, "se_atten") ? 1e-9 : 1e-10
+    # switch function's usual form keeps only about half its digits; this package evaluates
+    # it in a form that keeps them all (see smooth_weight), and deepmd-kit's C++ in its own
+    # order. With attn_dotr, which normalizes the environment matrix rows, that gives
+    # se_atten differences of up to about 1e-10 (eV, eV/Å).
+    tol = startswith(name, "se_atten") ? 1e-9 : 1e-10
     @testset "$config" for config in tf_configs()
         (; x, cell, types) = tf_config(config)
         ref = tf_reference(name, config)
         r = evaluate(pot, x, cell, types; atomic=true, ref.fparam, ref.aparam)
-        @test r.energy ≈ ref.energy atol = 1e-10
-        @test r.forces ≈ ref.forces atol = 1e-10
-        @test r.virial ≈ ref.virial atol = vtol
-        @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
+        @test r.energy ≈ ref.energy atol = tol
+        @test r.forces ≈ ref.forces atol = tol
+        @test r.virial ≈ ref.virial atol = tol
+        @test r.atom_energy ≈ ref.atom_energy atol = tol
         if endswith(name, "_zbl")
             # TensorFlow splits each pair's virial from the table between its two atoms;
             # here, as for the network, it goes to the neighbor.
             @test dropdims(sum(r.atom_virial; dims=3); dims=3) ≈ r.virial atol = 1e-10
         else
-            @test r.atom_virial ≈ ref.atom_virial atol = vtol
+            @test r.atom_virial ≈ ref.atom_virial atol = tol
         end
         @test evaluate(pot, x, cell, types; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
     end

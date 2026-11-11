@@ -66,8 +66,10 @@ ChainRulesCore.@non_differentiable one_hot(::Any, ::Any, ::Any)
 
 # The embedding added to every atom's type embedding (a column).
 function charge_spin_features(c::ChargeSpinEmbedding, (q, m), ps, ::Type{T}) where {T}
-    charge = first(c.charge(one_hot(q + table_rows(c.charge) ÷ 2 + 1, table_rows(c.charge), T), ps.charge, NamedTuple()))
-    spin = first(c.spin(one_hot(m + 1, table_rows(c.spin), T), ps.spin, NamedTuple()))
+    w = first(ps.charge).weight
+    charge = first(c.charge(on_device_of(w, one_hot(q + table_rows(c.charge) ÷ 2 + 1, table_rows(c.charge), T)),
+                            ps.charge, NamedTuple()))
+    spin = first(c.spin(on_device_of(w, one_hot(m + 1, table_rows(c.spin), T)), ps.spin, NamedTuple()))
     return dense(c.mix, vcat(charge, spin), ps.mix)
 end
 
@@ -85,6 +87,7 @@ charge_spin_embedding(d::DescrptDPA3) = d.charge_spin
 
 neighbor_specs(d::DescrptDPA3) = (NeighborSpec(d.rcut, [d.nnei], true),)
 message_passing(::DescrptDPA3) = true
+device_pullback(::DescrptDPA3) = true
 tebd_dim(d::DescrptDPA3) = out_dims(d.type_embedding)
 output_dim(d::DescrptDPA3) = d.n_dim + (d.concat_output_tebd ? tebd_dim(d) : 0)
 
@@ -126,8 +129,8 @@ function build_dpa3(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     return d, (; type_embedding=tebd_ps, repflows=b_ps, charge_spin=cs_ps), (; repflows=b_st)
 end
 
-# Hand-written derivative with respect to D for CPU arrays, used for forces.
-function descriptor_pullback(d::DescrptDPA3, D::Array{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+# Hand-written derivative with respect to D for CPU and device arrays, used for forces.
+function descriptor_pullback(d::DescrptDPA3, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
     tebd = initial_nodes(d, ctx, ps, T)
     b = d.repflows
     node, back = repflows_pullback(b, tebd, D, excluded_as_padding(b, ctx), ps.repflows,

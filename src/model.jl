@@ -71,9 +71,10 @@ end
     model_pullback(model, D, ctx, ps, st) -> (atom_energies, pullback)
 
 Per-atom energies and a pullback `Δe -> ΔD`, chained from the hand-written derivatives of
-the descriptor and fitting, with no AD system involved. Defined for CPU arrays.
+the descriptor and fitting, with no AD system involved. Defined for CPU arrays, and for
+device arrays where [`device_pullback`](@ref) says so.
 """
-function model_pullback(m::EnergyModel, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+function model_pullback(m::EnergyModel, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
     desc, back_desc = descriptor_pullback(m.descriptor, D, ctx, ps.descriptor, st.descriptor)
     e, back_fit = fitting_pullback(m.fitting, desc, ctx, ps.fitting, st.fitting)
     e = exclude_atoms(m.atom_excluded, e .+ per_atom(st.out_bias, ctx.types), ctx.types)
@@ -90,6 +91,16 @@ neighbor slot.
 """
 message_passing(d) = false
 message_passing(::AbstractEnergyModel) = false
+
+"""
+    device_pullback(descriptor or model)
+
+Whether the hand-written derivative also takes device arrays; otherwise forces on devices
+come from Zygote, which keeps every intermediate array and so needs far more memory.
+"""
+device_pullback(d) = false
+device_pullback(m::EnergyModel) = device_pullback(m.descriptor)
+device_pullback(::AbstractEnergyModel) = false
 
 # Otherwise each atom's energy depends only on its own neighbor slots, so the model can be
 # evaluated on chunks of atoms independently. Chunks small enough for the activations to
@@ -108,13 +119,13 @@ values_per_atom(m::EnergyModel) = values_per_atom(m.descriptor)
 Contiguous ranges of atoms in model order, each within one atom type, sized so a chunk's
 widest embedding activation takes about `target_bytes`.
 """
-function atom_chunks(m::AbstractEnergyModel, ctx; target_bytes::Integer=2^20)
-    n = clamp(target_bytes ÷ (8 * values_per_atom(m)), 4, 1024)
+function atom_chunks(m::AbstractEnergyModel, ctx; target_bytes::Integer=2^20, max_atoms::Integer=1024)
+    n = clamp(target_bytes ÷ (8 * values_per_atom(m)), 4, max(4, max_atoms))
     return [r[i:min(i + n - 1, end)] for r in ctx.ranges for i in 1:n:length(r)]
 end
 
 function chunk_context(ctx, atoms)
-    t = ctx.types[first(atoms)]
+    t = findfirst(r -> first(atoms) in r, ctx.ranges)
     ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
     return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges,
               neighbor_types=ctx.neighbor_types[:, atoms], ctx.padding_type, index=ctx.index[:, atoms],
@@ -128,27 +139,28 @@ Per-atom energies and, with `gradient`, the gradient of the total energy with re
 `D`, from the hand-written derivatives, evaluated chunk by chunk on all threads. Models
 with message passing take the whole structure, and their descriptors split the work.
 """
-function chunked_energies(m::AbstractEnergyModel, D::Array{T, 3}, ctx, ps, st;
+function chunked_energies(m::AbstractEnergyModel, D::AbstractArray{T, 3}, ctx, ps, st;
                           gradient::Bool=true) where {T <: CPUFloat}
+    ones_like(n) = fill!(similar(D, T, n), one(T))
     if message_passing(m)
         # The forward pass of the derivative splits the work on threads.
         e, back = model_pullback(m, D, ctx, ps, st)
         gradient || return e, nothing
-        return e, back(ones(T, size(D, 3)))
+        return e, back(ones_like(size(D, 3)))
     end
-    e = Vector{T}(undef, size(D, 3))
+    e = similar(D, T, size(D, 3))
     G = gradient ? similar(D) : nothing
-    with_one_blas_thread() do
-        Threads.@threads :dynamic for atoms in atom_chunks(m, ctx)
-            Dc, cctx = D[:, :, atoms], chunk_context(ctx, atoms)
-            if gradient
-                ec, back = model_pullback(m, Dc, cctx, ps, st)
-                G[:, :, atoms] .= back(ones(T, length(atoms)))
-            else
-                ec = atomic_energies(m, Dc, cctx, ps, st)
-            end
-            e[atoms] .= ec
+    # Devices take much larger chunks, which they evaluate in parallel.
+    chunks = on_device(D) ? atom_chunks(m, ctx; target_bytes=2^28, max_atoms=size(D, 3)) : atom_chunks(m, ctx)
+    foreach_chunk(chunks, D) do atoms
+        Dc, cctx = D[:, :, atoms], chunk_context(ctx, atoms)
+        if gradient
+            ec, back = model_pullback(m, Dc, cctx, ps, st)
+            G[:, :, atoms] .= back(ones_like(length(atoms)))
+        else
+            ec = atomic_energies(m, Dc, cctx, ps, st)
         end
+        e[atoms] .= ec
     end
     return e, G
 end

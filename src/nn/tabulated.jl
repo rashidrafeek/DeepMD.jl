@@ -95,6 +95,8 @@ The tabulated network's outputs (out × n) for the inputs `x` (1 × n).
 """
 function tabulate(net::TabulatedNet, x::AbstractMatrix)
     size(x, 1) == 1 || throw(DimensionMismatch("tabulated networks take one input row"))
+    # On devices, the lookups run on the CPU.
+    on_device(x) && return on_device_of(x, tabulate(net, host(x)))
     y = similar(x, promote_type(eltype(x), eltype(net.coefficients)), out_dims(net), size(x, 2))
     return tabulate!(y, net, x)
 end
@@ -119,6 +121,7 @@ end
 # Δx[j] = Σₖ Δy[k, j] ∂y[k, j]/∂x[j], the polynomials' slopes at the same offsets (also
 # outside the table, where the outputs are linear).
 function tabulate_pullback(net::TabulatedNet, x::AbstractMatrix, Δy::AbstractMatrix)
+    on_device(x) && return on_device_of(x, tabulate_pullback(net, host(x), host(Δy)))
     c = net.coefficients
     Δx = similar(x, promote_type(eltype(x), eltype(Δy)), 1, size(x, 2))
     @inbounds for j in axes(x, 2)
@@ -247,6 +250,6 @@ function build_tabulated(data::AbstractDict, ::Type{T}) where {T}
 end
 
 # For descriptors that keep the outputs (se_e2_r, se_e3).
-function net_with_pullback(net::TabulatedNet, x::Matrix{<:CPUFloat}, ps)
+function net_with_pullback(net::TabulatedNet, x::AbstractMatrix{<:CPUFloat}, ps)
     return tabulate(net, x), Δy -> (tabulate_pullback(net, x, Δy), ChainRulesCore.NoTangent())
 end

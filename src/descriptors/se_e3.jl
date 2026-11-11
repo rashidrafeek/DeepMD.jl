@@ -50,7 +50,9 @@ function descriptor_forward(d::DescrptSeT, D, ctx, ps, st)
                         per_atom(st.dstd, ctx.types))
 end
 
-function descriptor_pullback(d::DescrptSeT, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+device_pullback(::DescrptSeT) = true
+
+function descriptor_pullback(d::DescrptSeT, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
     desc, back = ChainRulesCore.rrule(se_t_forward, d, D, ctx, ps.embeddings,
                                       per_atom(st.davg, ctx.types), per_atom(st.dstd, ctx.types))
     return desc, Δ -> back(Δ)[3]
@@ -72,12 +74,12 @@ function se_t_forward(d::DescrptSeT, D, ctx, eps, davg, dstd)
     return sum(terms)
 end
 
-function ChainRulesCore.rrule(::typeof(se_t_forward), d::DescrptSeT, D::Array{T, 3}, ctx, eps,
+function ChainRulesCore.rrule(::typeof(se_t_forward), d::DescrptSeT, D::AbstractArray{T, 3}, ctx, eps,
                               davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
     ng = output_dim(d)
     R = normalized_env(d, D, ctx, davg, dstd)
-    out = zeros(T, ng, nat)
+    out = zeros_like(D, T, ng, nat)
     saved = map(enumerate(d.pairs)) do (p, (ti, tj))
         a, b = section(d, ti), section(d, tj)
         θ = reshape(angles(R, a, b), :, 1, nat)
@@ -89,7 +91,7 @@ function ChainRulesCore.rrule(::typeof(se_t_forward), d::DescrptSeT, D::Array{T,
 
     function se_t_pullback(Δ)
         Δout = ChainRulesCore.unthunk(Δ)
-        ΔR = zeros(T, 4, nnei, nat)
+        ΔR = zeros_like(D, T, 4, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]
         for (; p, a, b, θ, g, back) in saved
             npair = size(θ, 1)

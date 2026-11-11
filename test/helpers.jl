@@ -44,6 +44,10 @@ end
 
 fixture_configs() = h5open(f -> sort(keys(f["configs"])), REFERENCES)
 
+# The largest elementwise difference. (`≈` with `atol` bounds the norm of the whole
+# difference, which grows with the number of atoms.)
+maxdiff(a, b) = maximum(abs, a .- b; init=zero(eltype(b)))
+
 # HDF5.jl reverses deepmd-kit's row-major axes, which turns its f ⊗ r virials into the
 # r ⊗ f convention used here, so the arrays compare directly. With the evaluation's frame
 # and atomic parameters and its charge and multiplicity, if any (aparam reads as
@@ -55,5 +59,36 @@ function fixture_reference(model, config)
         (; energy=read(g["energy"]), forces=optional("force"), virial=optional("virial"),
            atom_energy=vec(read(g["atom_energy"])), atom_virial=optional("atom_virial"),
            fparam=optional("fparam"), aparam=optional("aparam"), charge_spin=optional("charge_spin"))
+    end
+end
+
+# TensorFlow frozen models (se_e2_a, se_e2_r and se_e3 plain and compressed, hybrid,
+# se_atten, with exclusions, parameters or DP+ZBL) and deepmd-kit's TensorFlow references.
+const TF_REFERENCES = joinpath(FIXTURES, "tf_reference.h5")
+const TF_MODELS = ["se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_one_side", "se_e2_a_tf_one_side_compressed",
+                   "se_atten_tf", "se_atten_tf_one_side", "se_e2_a_tf_adjusted_sel", "se_atten_tf_adjusted_sel",
+                   "se_e2_r_tf", "se_e2_r_tf_compressed", "se_e2_r_tf_one_side", "se_e2_r_tf_one_side_compressed",
+                   "se_e3_tf", "se_e3_tf_compressed", "hybrid_tf", "se_e2_a_tf_exclude", "se_e2_r_tf_exclude",
+                   "se_e2_a_tf_fparam", "se_e2_a_tf_zbl"]
+tf_model_path(name) = joinpath(FIXTURES, "models", "$name.pb")
+
+function tf_config(name)
+    h5open(TF_REFERENCES) do f
+        g = f["configs/$name"]
+        (; x=read(g["coord"]), cell=haskey(g, "cell") ? read(g["cell"]) : nothing,
+           types=read(g["atype"]) .+ 1)
+    end
+end
+
+tf_configs() = h5open(f -> sort(keys(f["configs"])), TF_REFERENCES)
+
+# With the frame and atomic parameters of the evaluation, if the model takes any.
+function tf_reference(model, config)
+    h5open(TF_REFERENCES) do f
+        g = f["models/$model/$config"]
+        (; energy=read(g["energy"]), forces=read(g["force"]), virial=read(g["virial"]),
+           atom_energy=vec(read(g["atom_energy"])), atom_virial=read(g["atom_virial"]),
+           fparam=haskey(g, "fparam") ? read(g["fparam"]) : nothing,
+           aparam=haskey(g, "aparam") ? read(g["aparam"]) : nothing)
     end
 end

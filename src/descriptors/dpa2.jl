@@ -39,6 +39,7 @@ end
 
 neighbor_specs(d::DescrptDPA2) = (NeighborSpec(d.rcut, [d.nnei], true),)
 message_passing(::DescrptDPA2) = true
+device_pullback(::DescrptDPA2) = true
 tebd_dim(d::DescrptDPA2) = out_dims(d.type_embedding)
 output_dim(d::DescrptDPA2) = d.g1_dim + (d.concat_output_tebd ? tebd_dim(d) : 0)
 
@@ -151,8 +152,8 @@ function build_dpa2(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     return d, ps, (; repinit=repinit_st, three_body=three_st, repformers=rf_st)
 end
 
-# Hand-written derivative with respect to D for CPU arrays, used for forces.
-function descriptor_pullback(d::DescrptDPA2, D::Array{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+# Hand-written derivative with respect to D for CPU and device arrays, used for forces.
+function descriptor_pullback(d::DescrptDPA2, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
     g1, repinit_back = chunked_pullback(d.repinit, D, ctx, with_type_embedding(ps.repinit, ps), st.repinit)
     nrep = size(g1, 1)
     if d.three_body !== nothing

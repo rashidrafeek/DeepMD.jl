@@ -58,9 +58,9 @@ there are none.
 """
 function fitting_inputs(f::EnergyFitting, ctx, st)
     nat = length(ctx.types)
-    parts = Matrix{eltype(st.bias_atom_e)}[]
+    parts = AbstractMatrix{eltype(st.bias_atom_e)}[]
     if f.numb_fparam > 0
-        fp = something(get(ctx, :fparam, nothing), f.default_fparam)
+        fp = on_device_of(st.fparam_avg, something(get(ctx, :fparam, nothing), f.default_fparam))
         push!(parts, repeat((fp .- st.fparam_avg) .* st.fparam_inv_std, 1, nat))
     end
     input_aparam(f) > 0 && push!(parts, (ctx.aparam .- st.aparam_avg) .* st.aparam_inv_std)
@@ -74,7 +74,7 @@ function fitting_energies(f::EnergyFitting, desc, ctx, ps, st)
     return exclude_atoms(f.excluded, e, ctx.types)
 end
 
-function fitting_pullback(f::EnergyFitting, desc::Matrix{<:CPUFloat}, ctx, ps, st)
+function fitting_pullback(f::EnergyFitting, desc::AbstractMatrix{<:CPUFloat}, ctx, ps, st)
     e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, ps.nets, fitting_inputs(f, ctx, st))
     e = exclude_atoms(f.excluded, e .+ per_atom(st.bias_atom_e, ctx.types), ctx.types)
     return e, Δ -> back(exclude_atoms(f.excluded, Δ, ctx.types))[3]
@@ -107,14 +107,14 @@ end
 
 # Zygote's version of the above spends far more time on bookkeeping than in the small
 # fitting networks.
-function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::Matrix{<:CPUFloat}, ctx, nets_ps)
+function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::AbstractMatrix{<:CPUFloat}, ctx, nets_ps)
     e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, nets_ps, nothing)
     return e, Δ -> back(Δ)[1:5]
 end
 
-function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::Matrix{T}, ctx,
+function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::AbstractMatrix{T}, ctx,
                               nets_ps, extra) where {T <: CPUFloat}
-    e = zeros(T, size(desc, 2))
+    e = zeros_like(desc, T, size(desc, 2))
     saved = map(fitting_blocks(f, ctx)) do (t, atoms)
         y, back = net_with_pullback(f.nets[t], network_input(desc, extra, atoms), nets_ps[t])
         e[atoms] .= vec(y)
@@ -128,14 +128,14 @@ function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc:
     nd = size(desc, 1)
     function fitting_pullback(Δ)
         Δe = ChainRulesCore.unthunk(Δ)
-        Δdesc = zeros(T, size(desc))
+        Δdesc = zeros_like(desc, T, size(desc))
         Δnets = Any[ChainRulesCore.ZeroTangent() for _ in nets_ps]
         for (; t, atoms, back, back0) in saved
             Δx, Δnets[t] = back(reshape(Δe[atoms], 1, :))
             Δdesc[:, atoms] .= view(Δx, 1:nd, :)
             if back0 !== nothing
                 # The vacuum input is one column for all atoms, unless there are other inputs.
-                Δ0 = extra === nothing ? fill(-sum(view(Δe, atoms)), 1, 1) : -reshape(Δe[atoms], 1, :)
+                Δ0 = extra === nothing ? fill!(similar(Δe, 1, 1), -sum(view(Δe, atoms))) : -reshape(Δe[atoms], 1, :)
                 # Each layer's parameter tangent is a NamedTuple of arrays.
                 Δp, Δp0 = Δnets[t], last(back0(Δ0))
                 Δnets[t] = ChainRulesCore.@thunk map((a, b) -> map(+, a, b),

@@ -337,7 +337,7 @@ function build_repformers(args::AbstractDict, vars::AbstractDict, ntypes::Intege
     return b, (; g2_embd=g2_ps, layers=last.(built)), st
 end
 
-# Hand-written derivatives for CPU arrays, used for forces: Zygote's version of the
+# Hand-written derivatives for CPU and device arrays, used for forces: Zygote's version of the
 # generic code is slow, and fails on this package's code once Molly is loaded. The block
 # runs each layer on chunks of atoms, on all threads, keeping only the layers' inputs; the
 # pullback runs the layers backwards, recomputing each chunk with its pullback and
@@ -345,7 +345,7 @@ end
 # DPA-3's repflow block.
 
 # A dense layer on the first axis, and its pullback Δy -> Δx.
-function dense_pullback(l::DPLayer, x::Array{T}, p) where {T}
+function dense_pullback(l::DPLayer, x::AbstractArray{T}, p) where {T}
     sz = size(x)
     y, back = ChainRulesCore.rrule(layer_forward, l, reshape(x, sz[1], :), p)
     return reshape(y, :, Base.tail(sz)...), Δ -> reshape(back(reshape(Δ, size(y)))[3], sz)
@@ -360,7 +360,7 @@ function update_gradient(style::Symbol, k, n, residuals, Δ::AbstractArray{T}) w
 end
 
 # smooth_softmax and its pullback Δ -> (Δlogits, Δs), Δs `nothing` unless smooth.
-function smooth_softmax_pullback(logits::Array{T}, m, s, smooth::Bool, shift; dims) where {T}
+function smooth_softmax_pullback(logits::AbstractArray{T}, m, s, smooth::Bool, shift; dims) where {T}
     if smooth
         P = NNlib.softmax((logits .+ T(shift)) .* s .- T(shift); dims)
         function smooth_back(Δ)
@@ -378,7 +378,7 @@ function smooth_softmax_pullback(logits::Array{T}, m, s, smooth::Bool, shift; di
     return P .* m, masked_back
 end
 
-function layer_norm_pullback(x::Matrix{T}, w, b, eps) where {T}
+function layer_norm_pullback(x::AbstractMatrix{T}, w, b, eps) where {T}
     n = size(x, 1)
     xc = x .- sum(x; dims=1) ./ n
     sigma = sqrt.(sum(abs2, xc; dims=1) ./ n .+ T(eps))
@@ -391,7 +391,7 @@ function layer_norm_pullback(x::Matrix{T}, w, b, eps) where {T}
 end
 
 # symmetrization and its pullback Δ -> (Δg, Δh, Δweights).
-function symmetrization_pullback(g::Array{T, 3}, h, weights, scale, axis_neuron) where {T}
+function symmetrization_pullback(g::AbstractArray{T, 3}, h, weights, scale, axis_neuron) where {T}
     ng, nnei, nat = size(g)
     wr = reshape(weights, 1, nnei, nat)
     gw = g .* wr
@@ -422,10 +422,37 @@ function scatter_neighbors!(Δg::Matrix{T}, Δgg::Array{T, 3}, index, mask) wher
     return Δg
 end
 
-# Contiguous chunks of atoms for one message-passing layer, by its values per atom.
+# On devices, with NNlib's scatter; empty slots add zeros to atom 1.
+function scatter_neighbors!(Δg::AbstractMatrix{T}, Δgg::AbstractArray{T, 3}, index, mask) where {T}
+    real = mask .> 0
+    return NNlib.scatter!(+, Δg, Δgg .* reshape(real, 1, size(real)...), ifelse.(real, index, 1))
+end
+
+# Contiguous chunks of atoms for one message-passing layer, by its values per atom: small
+# enough to stay in cache on the CPU, and large enough to fill a device.
 function layer_chunks(nat, values; target_bytes=2^22)
     n = clamp(target_bytes ÷ (8 * values), 1, max(nat, 1))
     return [i:min(i + n - 1, nat) for i in 1:n:nat]
+end
+layer_chunks(nat, values, x::AbstractArray) = layer_chunks(nat, values; target_bytes=on_device(x) ? 2^28 : 2^22)
+
+"""
+    foreach_chunk(f, chunks, x)
+
+`f(atoms)` for each chunk of atoms: on all threads for CPU arrays `x` (with BLAS on one
+thread), one after the other on devices, which run each chunk in parallel.
+"""
+function foreach_chunk(f, chunks, x::AbstractArray)
+    if on_device(x)
+        foreach(f, chunks)
+    else
+        with_one_blas_thread() do
+            Threads.@threads :dynamic for atoms in chunks
+                f(atoms)
+            end
+        end
+    end
+    return nothing
 end
 
 """
@@ -434,29 +461,25 @@ end
 A descriptor without message passing on chunks of atoms, on all threads: the descriptor
 of every atom and a pullback `Δ -> ΔD` that recomputes each chunk with its derivative.
 """
-function chunked_pullback(d, D::Array{T, 3}, ctx, ps, st) where {T}
-    n = clamp(2^20 ÷ (8 * values_per_atom(d)), 4, 1024)
+function chunked_pullback(d, D::AbstractArray{T, 3}, ctx, ps, st) where {T}
+    n = clamp((on_device(D) ? 2^28 : 2^20) ÷ (8 * values_per_atom(d)), 4, on_device(D) ? size(D, 3) : 1024)
     chunks = [r[i:min(i + n - 1, end)] for r in ctx.ranges for i in 1:n:length(r)]
-    desc = zeros(T, output_dim(d), size(D, 3))
-    with_one_blas_thread() do
-        Threads.@threads :dynamic for atoms in chunks
-            desc[:, atoms] .= descriptor_forward(d, D[:, :, atoms], chunk_context(ctx, atoms), ps, st)
-        end
+    desc = zeros_like(D, T, output_dim(d), size(D, 3))
+    foreach_chunk(chunks, D) do atoms
+        desc[:, atoms] .= descriptor_forward(d, D[:, :, atoms], chunk_context(ctx, atoms), ps, st)
     end
     function chunked_back(Δ)
-        ΔD = zeros(T, size(D))
-        with_one_blas_thread() do
-            Threads.@threads :dynamic for atoms in chunks
-                _, back = descriptor_pullback(d, D[:, :, atoms], chunk_context(ctx, atoms), ps, st)
-                ΔD[:, :, atoms] .= back(Δ[:, atoms])
-            end
+        ΔD = zeros_like(D, T, size(D))
+        foreach_chunk(chunks, D) do atoms
+            _, back = descriptor_pullback(d, D[:, :, atoms], chunk_context(ctx, atoms), ps, st)
+            ΔD[:, :, atoms] .= back(Δ[:, atoms])
         end
         return ΔD
     end
     return desc, chunked_back
 end
 
-function attention_map_pullback(l::RepformerLayer, g2::Array{T, 3}, h2, mask, sw, p) where {T}
+function attention_map_pullback(l::RepformerLayer, g2::AbstractArray{T, 3}, h2, mask, sw, p) where {T}
     ng2, nnei, nat = size(g2)
     nd, nh = l.attn2_hidden, l.attn2_nhead
     qk, qk_back = dense_pullback(l.layers.mapqk, g2, p.mapqk)
@@ -475,7 +498,7 @@ function attention_map_pullback(l::RepformerLayer, g2::Array{T, 3}, h2, mask, sw
     function map_back(ΔA)
         Δlogits, ΔS = softmax_back(ΔA .* hh .* r3 .* mj)
         Δhh = sum(ΔA .* w; dims=3) .* r3
-        Δsw = zeros(T, nnei, nat)
+        Δsw = zeros_like(sw, T, nnei, nat)
         if ΔS !== nothing
             # S[k, j] = sw[k] sw[j]
             Sh = reshape(sum(ΔS; dims=3), nnei, nnei, nat)
@@ -498,7 +521,7 @@ function attention_map_pullback(l::RepformerLayer, g2::Array{T, 3}, h2, mask, sw
     return w .* hh .* r3, map_back
 end
 
-function attention_g2_pullback(l::RepformerLayer, A, g2::Array{T, 3}, p) where {T}
+function attention_g2_pullback(l::RepformerLayer, A, g2::AbstractArray{T, 3}, p) where {T}
     ng2, nnei, nat = size(g2)
     nh = l.attn2_nhead
     vv, v_back = dense_pullback(l.layers.mapv, g2, p.mapv)
@@ -529,7 +552,7 @@ function attention_h2_pullback(l::RepformerLayer, A, h2, p)
 end
 
 # g1_convolution and its pullback Δ -> (Δg2, Δgg1, Δsw or nothing).
-function g1_convolution_pullback(l::RepformerLayer, gg1, g2::Array{T, 3}, mask, sw, p) where {T}
+function g1_convolution_pullback(l::RepformerLayer, gg1, g2::AbstractArray{T, 3}, mask, sw, p) where {T}
     nnei, nat = size(mask)
     m = reshape(mask, 1, nnei, nat)
     if l.g1_out_conv
@@ -550,7 +573,7 @@ function g1_convolution_pullback(l::RepformerLayer, gg1, g2::Array{T, 3}, mask, 
     return reshape(sum(a .* b .* cw; dims=2), :, nat), conv_back
 end
 
-function local_attention_pullback(l::RepformerLayer, g1::Matrix{T}, gg1, mask, sw, p) where {T}
+function local_attention_pullback(l::RepformerLayer, g1::AbstractMatrix{T}, gg1, mask, sw, p) where {T}
     ni, nat = size(g1)
     nnei = size(mask, 1)
     nd, nh = l.attn1_hidden, l.attn1_nhead
@@ -586,7 +609,7 @@ add_switch!(Δsw, Δ) = (Δsw .+= Δ)
 One repformer layer on some atoms, given their neighbors' atom features `gg1`, and its
 pullback `(Δg1, Δg2, Δh2) -> (Δg1, Δgg1, Δg2, Δh2, Δsw)`.
 """
-function repformer_layer_pullback(l::RepformerLayer, g1::Matrix{T}, gg1, g2::Array{T, 3}, h2::Array{T, 3}, mask, sw,
+function repformer_layer_pullback(l::RepformerLayer, g1::AbstractMatrix{T}, gg1, g2::AbstractArray{T, 3}, h2::AbstractArray{T, 3}, mask, sw,
                                   p) where {T}
     nnei, nat = size(mask)
     ng1 = size(g1, 1)
@@ -629,9 +652,9 @@ function repformer_layer_pullback(l::RepformerLayer, g1::Matrix{T}, gg1, g2::Arr
                list_update(style, h2_updates, p.h2_residual))
 
     function repformer_layer_back(Δg1n, Δg2n, Δh2n)
-        Δg1 = zeros(T, size(g1))
-        Δgg1 = gg1 === nothing ? nothing : zeros(T, size(gg1))
-        Δg2, Δh2, Δsw = zeros(T, size(g2)), zeros(T, size(h2)), zeros(T, nnei, nat)
+        Δg1 = zeros_like(g1, T, size(g1))
+        Δgg1 = gg1 === nothing ? nothing : zeros_like(gg1, T, size(gg1))
+        Δg2, Δh2, Δsw = zeros_like(g2, T, size(g2)), zeros_like(h2, T, size(h2)), zeros_like(g2, T, nnei, nat)
         n1 = length(g1_updates)
         grad1(k) = update_gradient(style, k, n1, p.g1_residual, Δg1n)
         Δg1 .+= grad1(1)
@@ -657,7 +680,7 @@ function repformer_layer_pullback(l::RepformerLayer, g1::Matrix{T}, gg1, g2::Arr
         rows(n) = (r = (row + 1):(row + n); row += n; Δin[r, :])
         l.g1_out_mlp || (Δg1 .+= rows(ng1))
         l.g1_conv && !l.g1_out_conv && add_conv!(rows(size(conv, 1)))
-        Δweights = zeros(T, nnei, nat)
+        Δweights = zeros_like(mask, T, nnei, nat)
         if l.g1_grrg
             dg, dh, dw = grrg_back(rows(size(grrg, 1)))
             Δg2 .+= dg
@@ -689,7 +712,7 @@ function repformer_layer_pullback(l::RepformerLayer, g1::Matrix{T}, gg1, g2::Arr
         end
         Δh2 .+= update_gradient(style, 1, nh2, p.h2_residual, Δh2n)
         if l.g2_attn || l.h2_update
-            ΔA = zeros(T, size(A))
+            ΔA = zeros_like(A, T, size(A))
             if l.g2_attn
                 dA, dg2 = ag2_back(grad2(k))
                 ΔA .+= dA
@@ -727,9 +750,9 @@ chunk_neighbor_features(l::RepformerLayer, g1, index, atoms) =
 """
     repformers_pullback(b, g1, D, ctx, ps, davg, dstd) -> (g1, pullback)
 
-The repformer block for CPU arrays and its pullback `Δ -> (Δg1, ΔD)`.
+The repformer block and its pullback `Δ -> (Δg1, ΔD)`.
 """
-function repformers_pullback(b::DescrptBlockRepformers, g1_in::Matrix{T}, D::Array{T, 3}, ctx, ps, davg,
+function repformers_pullback(b::DescrptBlockRepformers, g1_in::AbstractMatrix{T}, D::AbstractArray{T, 3}, ctx, ps, davg,
                              dstd) where {T}
     mask, index = ctx.mask, ctx.index
     nnei, nat = size(mask)
@@ -737,43 +760,39 @@ function repformers_pullback(b::DescrptBlockRepformers, g1_in::Matrix{T}, D::Arr
     g2in, h2 = repformer_inputs(b, D, mask, davg, dstd)
     g2, g2_back = dense_pullback(b.g2_embd, g2in, ps.g2_embd)
     g1 = activate(b.activation, g1_in)
-    chunks = layer_chunks(nat, layer_values(b))
+    chunks = layer_chunks(nat, layer_values(b), D)
     states = Any[(g1, g2, h2)]
     for (l, p) in zip(b.layers, ps.layers)
         g1n, g2n, h2n = similar(g1), similar(g2), similar(h2)
-        with_one_blas_thread() do
-            Threads.@threads :dynamic for atoms in chunks
-                (a, c, e), _ = repformer_layer_pullback(l, g1[:, atoms], chunk_neighbor_features(l, g1, index, atoms),
-                                                        g2[:, :, atoms], h2[:, :, atoms], mask[:, atoms], sw[:, atoms], p)
-                g1n[:, atoms] .= a
-                g2n[:, :, atoms] .= c
-                h2n[:, :, atoms] .= e
-            end
+        foreach_chunk(chunks, D) do atoms
+            (a, c, e), _ = repformer_layer_pullback(l, g1[:, atoms], chunk_neighbor_features(l, g1, index, atoms),
+                                                    g2[:, :, atoms], h2[:, :, atoms], mask[:, atoms], sw[:, atoms], p)
+            g1n[:, atoms] .= a
+            g2n[:, :, atoms] .= c
+            h2n[:, :, atoms] .= e
         end
         g1, g2, h2 = g1n, g2n, h2n
         push!(states, (g1, g2, h2))
     end
 
     function repformers_back(Δ)
-        Δg1 = Matrix{T}(ChainRulesCore.unthunk(Δ))
-        Δg2, Δh2, Δsw = zeros(T, size(g2)), zeros(T, size(h2)), zeros(T, nnei, nat)
+        Δg1 = copyto!(similar(g1), ChainRulesCore.unthunk(Δ))
+        Δg2, Δh2, Δsw = zeros_like(g2, T, size(g2)), zeros_like(h2, T, size(h2)), zeros_like(g2, T, nnei, nat)
         for k in length(b.layers):-1:1
             l, p = b.layers[k], ps.layers[k]
             g1, g2, h2 = states[k]
             Δg1n, Δg2n, Δh2n = Δg1, Δg2, Δh2
-            Δg1, Δg2, Δh2 = zeros(T, size(g1)), zeros(T, size(g2)), zeros(T, size(h2))
-            Δgg1 = uses_neighbor_features(l) ? zeros(T, size(g1, 1), nnei, nat) : nothing
-            with_one_blas_thread() do
-                Threads.@threads :dynamic for atoms in chunks
-                    _, back = repformer_layer_pullback(l, g1[:, atoms], chunk_neighbor_features(l, g1, index, atoms),
-                                                       g2[:, :, atoms], h2[:, :, atoms], mask[:, atoms], sw[:, atoms], p)
-                    dg1, dgg1, dg2, dh2, dsw = back(Δg1n[:, atoms], Δg2n[:, :, atoms], Δh2n[:, :, atoms])
-                    Δg1[:, atoms] .= dg1
-                    Δgg1 === nothing || (Δgg1[:, :, atoms] .= dgg1)
-                    Δg2[:, :, atoms] .= dg2
-                    Δh2[:, :, atoms] .= dh2
-                    Δsw[:, atoms] .+= dsw
-                end
+            Δg1, Δg2, Δh2 = zeros_like(g1, T, size(g1)), zeros_like(g2, T, size(g2)), zeros_like(h2, T, size(h2))
+            Δgg1 = uses_neighbor_features(l) ? zeros_like(g1, T, size(g1, 1), nnei, nat) : nothing
+            foreach_chunk(chunks, D) do atoms
+                _, back = repformer_layer_pullback(l, g1[:, atoms], chunk_neighbor_features(l, g1, index, atoms),
+                                                   g2[:, :, atoms], h2[:, :, atoms], mask[:, atoms], sw[:, atoms], p)
+                dg1, dgg1, dg2, dh2, dsw = back(Δg1n[:, atoms], Δg2n[:, :, atoms], Δh2n[:, :, atoms])
+                Δg1[:, atoms] .= dg1
+                Δgg1 === nothing || (Δgg1[:, :, atoms] .= dgg1)
+                Δg2[:, :, atoms] .= dg2
+                Δh2[:, :, atoms] .= dh2
+                Δsw[:, atoms] .+= dsw
             end
             Δgg1 === nothing || scatter_neighbors!(Δg1, Δgg1, index, mask)
         end

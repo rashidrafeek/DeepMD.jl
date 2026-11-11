@@ -188,6 +188,39 @@ transpose: the total virial is symmetric, but per-atom virials are not.
 `(model, ps, st)`. `DeepPotential(model, ps, st)` evaluates them; changes to `ps` or `st`
 take effect on the next evaluation.
 
+### GPUs
+
+```julia
+using CUDA, DeepMDMolly
+
+pot = DeepPotential("model.dp"; precision=Float32, device=CuArray)
+r = evaluate(pot, coords, cell, types)
+```
+
+`device` is a function that moves a CPU array to the device and keeps its element type,
+such as `CuArray`. The parameters move once, when the potential is made. Each evaluation
+finds the neighbors on the CPU, runs the model and its derivative on the device, and sums
+the forces and virial on the CPU, so results come back as CPU arrays and the potential
+works in Molly and AtomsCalculators as on the CPU. Use `precision=Float32` on consumer
+GPUs, which are slow in double precision; Float64 works too.
+
+Every model type runs on the device with its hand-written derivative, on large chunks of
+atoms, so memory use stays close to what the features need. Compressed (tabulated)
+embedding networks and DP+ZBL's pair table are evaluated on the CPU.
+
+On a GTX 1070 Ti (8 GB, Float32), a force evaluation of an SrTiO₃ supercell took:
+
+| Model | 625 atoms | 1080 atoms | 2560 atoms | Largest that fit |
+|---|---|---|---|---|
+| DPA-3.3-1M | 0.84 s | 1.6 s | 4.6 s | 3645 atoms, 7.1 s |
+| DPA-3.1-3M | 2.5 s | 4.6 s | 13.9 s | 2560 atoms |
+| DPA-3.2-5M | 3.6 s | 7.5 s | | 1715 atoms, 13.7 s |
+| DPA-2.4-7M | 0.67 s | 1.1 s | 3.3 s | 3645 atoms, 4.4 s (largest tried) |
+
+That is 6 to 11 times faster than the laptop CPU figures above. Pascal and older GPUs need
+CUDA 12: CUDA 13 dropped them, so after `using CUDA`, run
+`CUDA.set_runtime_version!(v"12.9")` once in the environment and restart Julia.
+
 ## Derivatives and performance
 
 Forces and virials come from hand-written derivatives of the model. The default
@@ -236,6 +269,10 @@ environment that the script makes:
 ```bash
 julia test/enzyme.jl
 ```
+
+On a machine with an NVIDIA GPU, `julia --project=test/gpu test/gpu/runtests.jl` runs
+every fixture model on the GPU, in double precision against deepmd-kit's references and in
+single precision. CI has no GPU, so these tests run only by hand.
 
 Regenerating the fixtures needs deepmd-kit; see
 [test/fixtures/README.md](test/fixtures/README.md).

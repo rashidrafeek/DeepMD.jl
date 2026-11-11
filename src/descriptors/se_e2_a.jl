@@ -75,7 +75,9 @@ function descriptor_forward(d::DescrptSeA, D, ctx, ps, st)
                         per_atom(st.dstd, ctx.types))
 end
 
-function descriptor_pullback(d::DescrptSeA, D::Array{<:CPUFloat, 3}, ctx, ps, st)
+device_pullback(::DescrptSeA) = true
+
+function descriptor_pullback(d::DescrptSeA, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
     desc, back = ChainRulesCore.rrule(se_a_forward, d, D, ctx, ps.embeddings,
                                       per_atom(st.davg, ctx.types), per_atom(st.dstd, ctx.types))
     return desc, Δ -> back(Δ)[3]
@@ -98,7 +100,7 @@ exclusion_keep(d, ctx, ::Type{T}) where {T} =
     d.per_type_neighbors ? section_keep(d.excluded, d.sel, ctx, T) : pair_keep(d.excluded, ctx, T)
 
 # The gradient with respect to D of sum(ΔRn .* normalized_env(d, D, ...)).
-function normalized_env_pullback(d, ΔRn::Array{T, 3}, D::Array{T, 3}, ctx, dstd) where {T}
+function normalized_env_pullback(d, ΔRn::AbstractArray{T, 3}, D::AbstractArray{T, 3}, ctx, dstd) where {T}
     ΔR = any(d.excluded) ? ΔRn .* exclusion_keep(d, ctx, T) ./ dstd : ΔRn ./ dstd
     return env_matrix_pullback(ΔR, D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection)
 end
@@ -128,17 +130,17 @@ function se_a_forward(d::DescrptSeA, D, ctx, eps, davg, dstd)
     return reshape(out, :, size(out, 3))
 end
 
-# Hand-written derivative for CPU arrays: the environment matrix derivative in closed
+# Hand-written derivative for CPU and device arrays: the environment matrix derivative in closed
 # form, the contractions as batched products, and the networks through their layers'
 # rrules (see `contract_pullback`; tabulated networks are fused with the contraction).
 # Zygote's generic version spends most of its time on this glue.
-function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T, 3}, ctx, eps,
+function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::AbstractArray{T, 3}, ctx, eps,
                               davg, dstd) where {T <: CPUFloat}
     nnei, nat = size(D, 2), size(D, 3)
     axis = d.axis_neuron
     ng = out_dims(first(d.embeddings))
     Rn = normalized_env(d, D, ctx, davg, dstd)
-    Tm = zeros(T, ng, 4, nat)
+    Tm = zeros_like(D, T, ng, 4, nat)
     saved = map(embedding_blocks(d, ctx)) do (net, slots, atoms)
         Tb, back = contract_pullback(d.embeddings[net], Rn[:, slots, atoms], eps[net],
                                      view(ctx.mask, slots, atoms))
@@ -155,7 +157,7 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Array{T,
         ΔT = batched_mul(batched_transpose(Δout), T1)
         view(ΔT, 1:axis, :, :) .+= batched_mul(Δout, Tm)
         ΔT ./= d.original_nnei
-        ΔRn = zeros(T, 4, nnei, nat)
+        ΔRn = zeros_like(D, T, 4, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
         for (; net, slots, atoms, back) in saved
             ΔRb, Δeps[net] = back(ΔT[:, :, atoms])
@@ -178,7 +180,7 @@ pullbacks and contracts with batched products; tabulated networks fuse the two. 
 needed only where `mask` is nonzero, since padding does not depend on the positions, but
 the parameters' gradient takes every slot.
 """
-function contract_pullback(net, R::Array{T, 3}, ps, mask) where {T}
+function contract_pullback(net, R::AbstractArray{T, 3}, ps, mask) where {T}
     ng = out_dims(net)
     g, back = net_with_pullback(net, reshape(R[1:1, :, :], 1, :), ps)
     g3 = reshape(g, ng, size(R, 2), size(R, 3))

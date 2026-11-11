@@ -21,6 +21,27 @@
     end
 end
 
+# Single precision against the double-precision references, for one model of each kind.
+# Near the cutoff the switch function must keep its precision: there it once rounded to
+# zero, which turned DPA-1's direction derivatives into errors of thousands of eV/Å. The
+# dpa2 fixture model is ill-conditioned: rounding the coordinates of dense_overflow to
+# single precision changes its forces by 3e-3 eV/Å, in double precision.
+const SINGLE_PRECISION_MODELS = ["se_e2_a", "se_e2_r", "se_e3", "dpa1", "se_e3_tebd", "dpa1_zbl", "dpa2", "dpa3"]
+
+@testset "single precision: $name" for name in SINGLE_PRECISION_MODELS
+    pot = DeepPotential(model_path(name); precision=Float32)
+    tol = name == "dpa2" ? 3e-3 : 1e-4
+    @testset "$config" for config in fixture_configs()
+        (; x, cell, types) = fixture_config(config)
+        ref = fixture_reference(name, config)
+        r = evaluate(pot, x, cell, types)
+        @test r.energy isa Float32
+        @test r.energy ≈ ref.energy atol = tol * max(1, abs(ref.energy))
+        @test maxdiff(r.forces, ref.forces) <= tol * max(1, maximum(abs, ref.forces; init=0))
+        @test maxdiff(r.virial, ref.virial) <= tol * max(1, maximum(abs, ref.virial))
+    end
+end
+
 # Zygote with the frame and atomic parameters; dpa1_default_fparam's default takes the same
 # code.
 @testset "fixtures: $name" for name in PARAMETER_MODELS
