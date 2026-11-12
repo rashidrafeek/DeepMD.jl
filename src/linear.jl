@@ -150,6 +150,8 @@ struct LinearModel{C <: Tuple} <: AbstractEnergyModel
 end
 
 neighbor_specs(m::LinearModel) = Tuple(Iterators.flatten(neighbor_specs(sub) for sub in m.models))
+# Every sub-model receives the same inputs, which are checked against the first one's
+# fitting or embedding; the builders make sure the others take the same.
 function parameter_fitting(m::LinearModel)
     fittings = [f for f in map(parameter_fitting, m.models) if f !== nothing]
     return isempty(fittings) ? nothing : first(fittings)
@@ -157,6 +159,20 @@ end
 function charge_spin_embedding(m::LinearModel)
     embeddings = [c for c in map(charge_spin_embedding, m.models) if c !== nothing]
     return isempty(embeddings) ? nothing : first(embeddings)
+end
+
+# What callers must pass to a fitting or charge and spin embedding: the inputs of two
+# parts that take the same signature are validated the same way.
+input_signature(f::EnergyFitting) = (f.numb_fparam, input_aparam(f), f.default_fparam === nothing)
+input_signature(c::ChargeSpinEmbedding) = (table_rows(c.charge), table_rows(c.spin), c.default === nothing)
+
+# Reject combined models (linear models, hybrid descriptors) whose parts take different
+# inputs, as they would be validated against the first part only.
+function check_same_inputs(parts, what::AbstractString)
+    found = [p for p in parts if p !== nothing]
+    isempty(found) || allequal(input_signature.(found)) ||
+        throw(ArgumentError("combined models whose parts take different $what are not supported"))
+    return nothing
 end
 float_type(m::LinearModel, ps) = float_type(first(m.models), first(ps))
 model_name(m::LinearModel) = (m.zbl === nothing ? "Linear(" : "DPZBL(") * join(map(model_name, m.models), ", ") * ")"
@@ -284,6 +300,9 @@ function build_linear(data::AbstractDict, ::Type{T}; tensorflow::Bool=false) whe
         any(sub.pair_excluded) &&
             throw(ArgumentError("linear models whose models have pair_exclude_types are not supported"))
     end
+    # Sub-models without frame parameters still have a fitting, which must match too.
+    check_same_inputs(map(parameter_fitting, models), "frame or atomic parameters")
+    check_same_inputs(map(charge_spin_embedding, models), "charge and spin inputs")
     stops = cumsum([sum(nslots, neighbor_specs(sub)) for sub in models])
     slots = [(stop - n + 1):stop for (stop, n) in zip(stops, [sum(nslots, neighbor_specs(sub)) for sub in models])]
     zbl, weight_slots = nothing, 0

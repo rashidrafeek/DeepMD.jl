@@ -42,6 +42,24 @@ end
         sys_nm = fixture_system(config; unit=u"nm")
         @test AtomsCalculators.potential_energy(sys_nm, pot) ≈ e
     end
+    # The low-level interface evaluates with the parameters and state it is given.
+    sys = fixture_system("triclinic")
+    e = AtomsCalculators.potential_energy(sys, pot)
+    ps, st = AtomsCalculators.get_parameters(pot), AtomsCalculators.get_state(pot)
+    @test ps === pot.ps && st === pot.st
+    shifted = merge(st, (; out_bias=st.out_bias .+ 0.5))
+    r = AtomsCalculators.calculate(AtomsCalculators.Energy(), sys, pot, ps, shifted)
+    @test r.energy ≈ e + 0.5u"eV" * length(sys)
+    @test r.state === shifted
+    @test AtomsCalculators.calculate(AtomsCalculators.Energy(), sys, pot, nothing, shifted).energy ≈ r.energy
+    both = AtomsCalculators.calculate((AtomsCalculators.Energy(), AtomsCalculators.Forces()), sys, pot, ps, shifted)
+    @test both.energy ≈ r.energy
+    @test reduce(hcat, both.forces) ≈ reduce(hcat, AtomsCalculators.forces(sys, pot))
+    @test AtomsCalculators.potential_energy(sys, pot) ≈ e   # the potential is unchanged
+    # set_state! returns a new potential.
+    pot2 = AtomsCalculators.set_state!(pot, shifted)
+    @test AtomsCalculators.potential_energy(sys, pot2) ≈ r.energy
+    @test AtomsCalculators.potential_energy(sys, AtomsCalculators.set_parameters!(pot2, ps)) ≈ r.energy
     # Species outside the type map, and mixed periodicity, are rejected.
     atoms = [Atom(:Fe, [0.0, 0, 0]u"Å"), Atom(:O, [1.5, 0, 0]u"Å")]
     @test_throws ArgumentError AtomsCalculators.potential_energy(isolated_system(atoms), pot)

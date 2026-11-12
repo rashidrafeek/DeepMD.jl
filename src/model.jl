@@ -227,7 +227,19 @@ combinations a [`LinearModel`](@ref)) with its parameters and state, converted t
 `precision`.
 """
 function load_model(path::AbstractString; precision::Type{T}=Float64) where {T <: AbstractFloat}
-    tensorflow = endswith(lowercase(path), ".pb")
+    isfile(path) || throw(ArgumentError("no model file at $path"))
+    ext = lowercase(splitext(path)[2])
+    if ext in (".pth", ".pt")
+        throw(ArgumentError("$path is a PyTorch model, which cannot be read directly; convert it with " *
+                            "`dp convert-backend $(basename(path)) model.dp` and load the .dp file"))
+    elseif ext == ".pbtxt"
+        throw(ArgumentError("$path is a TensorFlow graph in text format; only binary frozen graphs " *
+                            "(.pb) are supported"))
+    elseif !(ext in (".dp", ".pb"))
+        throw(ArgumentError("cannot tell the format of $path from its extension; expected a deepmd-kit .dp " *
+                            "file or a TensorFlow frozen graph (.pb)"))
+    end
+    tensorflow = ext == ".pb"
     tree = tensorflow ? read_pb(path) : read_dp(path)
     haskey(tree, "model") || throw(ArgumentError("$path has no model"))
     return build_model(tree["model"], T; tensorflow)

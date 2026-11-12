@@ -105,6 +105,7 @@ function build_hybrid(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow
     built = [build_descriptor(sub, ntypes, T; tensorflow) for sub in data["list"]]
     subs = Tuple(map(first, built))
     any(sub -> sub isa DescrptHybrid, subs) && throw(ArgumentError("nested hybrid descriptors are not supported"))
+    check_same_inputs(map(charge_spin_embedding, subs), "charge and spin inputs")
     specs, slots = hybrid_slots(subs, tensorflow)
     return DescrptHybrid(subs, specs, map(collect, slots)),
            Tuple(map(b -> b[2], built)), Tuple(map(b -> b[3], built))

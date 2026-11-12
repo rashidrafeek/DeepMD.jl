@@ -250,18 +250,26 @@ struct PaddedNeighbors{T}
 end
 
 """
-    pad_neighbors(specs, x, cell, candidates, order) -> PaddedNeighbors
+    pad_neighbors([T,] specs, x, cell, candidates, order) -> PaddedNeighbors
 
 Fill each spec's slots the way deepmd-kit does: neighbors within `rcut` sorted by
 distance, the nearest `sum(sel)` kept (or `nearest`), and then, unless `mixed_types`, the
 first `sel[t]` of each type `t` placed in that type's section. With `per_type`, all
 neighbors within `rcut` are candidates for the sections.
+
+Distances and displacements are computed in the precision of `x` and stored as `T`
+(default `eltype(x)`), so Float64 positions keep a Float32 model's displacements accurate
+far from the origin.
 """
-function pad_neighbors(specs, x::AbstractMatrix{T}, cell, cand::Candidates, order::AtomOrder) where {T}
+pad_neighbors(specs, x::AbstractMatrix, cell, cand::Candidates, order::AtomOrder) =
+    pad_neighbors(eltype(x), specs, x, cell, cand, order)
+
+function pad_neighbors(::Type{T}, specs, x::AbstractMatrix{X}, cell, cand::Candidates,
+                       order::AtomOrder) where {T, X}
     nat = size(x, 2)
     nnei = sum(nslots, specs)
     pos = positions_svec(x)
-    C = cell === nothing ? zero(SMatrix{3, 3, T}) : SMatrix{3, 3, T}(cell)
+    C = cell === nothing ? zero(SMatrix{3, 3, X}) : SMatrix{3, 3, X}(cell)
     D = zeros(T, 3, nnei, nat)
     index = repeat((1:nat)', nnei, 1)
     mask = zeros(T, nnei, nat)

@@ -12,7 +12,10 @@ HDF5.jl reads the row-major data column-major, so every array has its axes rever
 relative to deepmd-kit. A weight stored as `(in, out)` reads as `(out, in)`.
 """
 function read_dp(path::AbstractString)
+    HDF5.ishdf5(path) || throw(ArgumentError("$path is not a deepmd-kit .dp file (not HDF5)"))
     return HDF5.h5open(path, "r") do file
+        haskey(HDF5.attributes(file), "json") ||
+            throw(ArgumentError("$path is not a deepmd-kit .dp file (no model description)"))
         tree = JSON.parse(HDF5.read_attribute(file, "json"); dicttype=Dict{String, Any})
         load_variables(tree, file, false)
     end

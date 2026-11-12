@@ -107,6 +107,55 @@ end
     @test_throws DimensionMismatch evaluate(pot, x, cell, types[1:end-1])
 end
 
+# Displacements are computed from Float64 positions whatever the model's precision, so a
+# Float32 model gives the same results wherever the structure sits. (Converting positions
+# first gave force errors of 1e-5 eV/Å at 1000 Å for DPA-1.)
+@testset "single precision far from the origin: $name" for name in ("se_e2_a", "dpa1")
+    (; x, cell, types) = fixture_config("triclinic")
+    pot = DeepPotential(model_path(name); precision=Float32)
+    near = evaluate(pot, x, cell, types)
+    for offset in (1e3, 1e5)
+        far = evaluate(pot, x .+ offset, cell, types)
+        @test far.energy ≈ near.energy rtol = 1e-6
+        @test maxdiff(far.forces, near.forces) <= 1e-6 * maximum(abs, near.forces)
+    end
+end
+
+@testset "bad inputs" begin
+    pot = DeepPotential(model_path("se_e2_a"))
+    (; x, cell, types) = fixture_config("triclinic")
+    @test_throws "no atoms" evaluate(pot, zeros(3, 0), cell, Int[])
+    @test_throws "finite" evaluate(pot, fill(NaN, size(x)), cell, types)
+    @test_throws "finite" evaluate(pot, x, fill(Inf, 3, 3), types)
+    @test_throws "singular" evaluate(pot, x, [1.0 0 1; 0 1 0; 0 0 0], types)
+    @test_throws DimensionMismatch evaluate(pot, x[1:2, :], cell, types)
+    @test_throws DimensionMismatch evaluate(pot, x, cell[1:2, :], types)
+    # Model files: a missing one, PyTorch and text graphs, unknown extensions, and files
+    # that are not deepmd-kit's.
+    dir = mktempdir()
+    @test_throws "no model file" DeepPotential(joinpath(dir, "missing.dp"))
+    for (file, message) in (("model.pth", "convert-backend"), ("model.pt", "convert-backend"),
+                            ("model.pbtxt", "text format"), ("model.xyz", "extension"),
+                            ("model.dp", "not HDF5"))
+        write(joinpath(dir, file), "not a model")
+        @test_throws message DeepPotential(joinpath(dir, file))
+    end
+    h5open(f -> f["data"] = [1.0], joinpath(dir, "other.dp"), "w")
+    @test_throws "no model description" DeepPotential(joinpath(dir, "other.dp"))
+end
+
+# Every part of a linear model receives the same frame parameters, so parts that take
+# different ones are rejected when the model is built.
+@testset "linear models: parts with other inputs" begin
+    tree = read_dp(model_path("dpa1_linear"))["model"]
+    plain = read_dp(model_path("se_e2_a"))["model"]
+    with_fparam = read_dp(model_path("se_e2_a_fparam"))["model"]
+    @test plain["type_map"] == with_fparam["type_map"] == tree["type_map"]
+    DeepMDMolly.build_model(merge(tree, Dict("models" => [plain, plain])), Float64)   # builds
+    @test_throws "different frame or atomic parameters" DeepMDMolly.build_model(
+        merge(tree, Dict("models" => [plain, with_fparam])), Float64)
+end
+
 # deepmd-kit's per-atom virials of message-passing models depend on the positions wrapped
 # into the cell, which moving an atom by a lattice vector leaves alone.
 @testset "message passing: invariances, $name" for name in ("dpa2", "dpa3")

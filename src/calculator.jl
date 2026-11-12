@@ -2,21 +2,28 @@
 # through `evaluate` and the AtomsCalculators interface.
 
 # Candidate neighbors from the last rebuild, reused while no atom has moved more than
-# skin / 2 and the cell is unchanged. Also, for the Molly extension, the energy of the
-# structure whose forces Molly computed in step `step` (see `step_energy`).
-mutable struct NeighborCache{T}
+# skin / 2 and the cell is unchanged. Positions and cells are kept in Float64 whatever the
+# model's precision, so that displacements stay accurate far from the origin.
+mutable struct NeighborCache
     candidates::Union{Nothing, Candidates}
-    x_ref::Matrix{T}
-    cell_ref::Union{Nothing, SMatrix{3, 3, T, 9}}
+    x_ref::Matrix{Float64}
+    cell_ref::Union{Nothing, SMatrix{3, 3, Float64, 9}}
     rebuilds::Int
-    step::Int
-    step_structure::Any
-    step_energy::T
     lock::ReentrantLock
 end
 
-NeighborCache{T}() where {T} =
-    NeighborCache{T}(nothing, zeros(T, 3, 0), nothing, 0, 0, nothing, zero(T), ReentrantLock())
+NeighborCache() = NeighborCache(nothing, zeros(3, 0), nothing, 0, ReentrantLock())
+
+# For the Molly extension, the energy of the structure whose forces Molly computed in step
+# `step` (see `step_energy`).
+mutable struct StepEnergy
+    step::Int
+    structure::Any
+    energy::Float64
+    lock::ReentrantLock
+end
+
+StepEnergy() = StepEnergy(0, nothing, 0.0, ReentrantLock())
 
 """
     DeepPotential(path; precision=Float64, device=nothing, backend=nothing, skin=1.0, fparam=nothing,
@@ -44,8 +51,14 @@ works as a general interaction in Molly through the package extension.
   and spin multiplicity, for models that take them (see [`evaluate`](@ref)), used when a
   call does not give its own, as in Molly simulations.
 
-Calls on one `DeepPotential` are serialized by a lock; use separate potentials to evaluate
-structures concurrently.
+Calls on one `DeepPotential` from several tasks are safe: only the update of its cached
+neighbor candidates is serialized, and the models run concurrently. The candidates are
+those of the last structure evaluated, so concurrent calls on different structures rebuild
+them each time; give each structure its own potential to keep their candidates.
+
+On the CPU with several Julia threads, an evaluation sets BLAS to one thread (its chunks
+run in parallel instead) and restores the previous count when the last concurrent
+evaluation finishes. Other code running at the same time sees BLAS on one thread.
 """
 struct DeepPotential{M <: AbstractEnergyModel, P, S, Dev, B, T}
     model::M
@@ -57,7 +70,8 @@ struct DeepPotential{M <: AbstractEnergyModel, P, S, Dev, B, T}
     fparam::Any
     aparam::Any
     charge_spin::Any
-    cache::NeighborCache{T}
+    cache::NeighborCache
+    step_energy::StepEnergy
 end
 
 function DeepPotential(model::AbstractEnergyModel, ps, st; device=nothing, backend=nothing, skin::Real=1.0,
@@ -65,13 +79,14 @@ function DeepPotential(model::AbstractEnergyModel, ps, st; device=nothing, backe
     T = float_type(model, ps)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
     return DeepPotential(model, to_device(device, ps), to_device(device, st), device, backend, T(skin), fparam,
-                         aparam, charge_spin, NeighborCache{T}())
+                         aparam, charge_spin, NeighborCache(), StepEnergy())
 end
 
 DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
     DeepPotential(load_model(path; precision)...; kwargs...)
 
 type_map(pot::DeepPotential) = pot.model.type_map
+float_type(::DeepPotential{M, P, S, Dev, B, T}) where {M, P, S, Dev, B, T} = T
 cutoff(pot::DeepPotential) = cutoff(pot.model)
 
 # Universal models' type maps (all 118 elements) are shortened to their ends.
@@ -85,27 +100,26 @@ end
 same_cell(a, b) = a === nothing ? b === nothing : (b !== nothing && a == b)
 
 # Remove whole-cell jumps (from wrapping) relative to the reference positions.
-function unwrap(x::AbstractMatrix{T}, cell, x_ref::AbstractMatrix{T}) where {T}
-    cell === nothing && return Matrix(x)
-    C = SMatrix{3, 3, T}(cell)
-    jumps = round.(C \ (x .- x_ref))
-    return x .- C * jumps
+function unwrap(x::Matrix{Float64}, cell, x_ref::Matrix{Float64})
+    cell === nothing && return x
+    jumps = round.(cell \ (x .- x_ref))
+    return x .- cell * jumps
 end
 
-# Positions consistent with the cached candidates, rebuilding them if needed.
-function current_neighbors!(cache::NeighborCache{T}, x::AbstractMatrix, cell, rc, skin) where {T}
-    xT = Matrix{T}(x)
-    cellT = cell === nothing ? nothing : SMatrix{3, 3, T, 9}(cell)
-    if cache.candidates !== nothing && size(cache.x_ref) == size(xT) && same_cell(cellT, cache.cell_ref)
-        xu = unwrap(xT, cellT, cache.x_ref)
-        maxdisp = maximum(sqrt.(sum(abs2, xu .- cache.x_ref; dims=1)); init=zero(T))
+# Positions consistent with the cached candidates (Float64), rebuilding them if needed.
+function current_neighbors!(cache::NeighborCache, x::AbstractMatrix, cell, rc, skin)
+    x64 = Matrix{Float64}(x)
+    cell64 = cell === nothing ? nothing : SMatrix{3, 3, Float64, 9}(cell)
+    if cache.candidates !== nothing && size(cache.x_ref) == size(x64) && same_cell(cell64, cache.cell_ref)
+        xu = unwrap(x64, cell64, cache.x_ref)
+        maxdisp = maximum(sqrt.(sum(abs2, xu .- cache.x_ref; dims=1)); init=0.0)
         maxdisp <= skin / 2 && return xu, cache.candidates
     end
-    cache.candidates = find_candidates(xT, cellT, rc + skin)
-    cache.x_ref = xT
-    cache.cell_ref = cellT
+    cache.candidates = find_candidates(x64, cell64, rc + skin)
+    cache.x_ref = x64
+    cache.cell_ref = cell64
     cache.rebuilds += 1
-    return xT, cache.candidates
+    return x64, cache.candidates
 end
 
 function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
@@ -113,13 +127,14 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
     size(x, 1) == 3 || throw(DimensionMismatch("coordinates must be a 3 × natoms matrix"))
     length(types) == size(x, 2) || throw(DimensionMismatch("need one type per atom"))
     cell === nothing || size(cell) == (3, 3) || throw(DimensionMismatch("cell must be 3 × 3"))
+    check_structure(x, cell)
     order = AtomOrder(types, ntypes(pot.model))
     fp, ap = parameter_inputs(parameter_fitting(pot.model), fparam, aparam, order)
     cs = charge_spin_input(charge_spin_embedding(pot.model), charge_spin)
     specs = neighbor_specs(pot.model)
     nb = lock(pot.cache.lock) do
         xu, cand = current_neighbors!(pot.cache, x, cell, cutoff(pot), pot.skin)
-        exclude_pairs!(pad_neighbors(specs, xu, cell, cand, order), order, pot.model.pair_excluded)
+        exclude_pairs!(pad_neighbors(float_type(pot), specs, xu, cell, cand, order), order, pot.model.pair_excluded)
     end
     # Empty slots of mixed-type neighbor lists take the type of the first atom, as in
     # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).
@@ -127,6 +142,18 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
     ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types, padding_type=types[1],
            index=nb.index, fparam=fp, aparam=ap, charge_spin=cs)
     return nb, order, ctx
+end
+
+function check_structure(x::AbstractMatrix, cell)
+    size(x, 2) > 0 || throw(ArgumentError("cannot evaluate a structure with no atoms"))
+    all(isfinite, x) || throw(ArgumentError("coordinates must be finite"))
+    cell === nothing && return nothing
+    all(isfinite, cell) || throw(ArgumentError("cell must be finite"))
+    # Degenerate when the volume is negligible next to the product of the edge lengths.
+    vol = abs(det(Matrix{Float64}(cell)))
+    vol > 1e-10 * prod(norm, eachcol(cell)) ||
+        throw(ArgumentError("cell is singular: its lattice vectors (columns) span no volume"))
+    return nothing
 end
 
 # The frame parameters (a vector, or nothing for the model's default) and the atomic
@@ -221,18 +248,19 @@ atom_energies(model, D, ctx, ps, st) = atomic_energies(model, D, ctx, ps, st)
 # simulation from 1. Calls outside a simulation pass step 0, whose energy is never reused,
 # so changes to the parameters or state between such calls take effect.
 function remember_step_energy!(pot::DeepPotential, step::Integer, structure, energy)
-    lock(pot.cache.lock) do
-        pot.cache.step = step
-        pot.cache.step_structure = step > 0 ? structure : nothing
-        pot.cache.step_energy = energy
+    c = pot.step_energy
+    lock(c.lock) do
+        c.step = step
+        c.structure = step > 0 ? structure : nothing
+        c.energy = energy
     end
 end
 
 function step_energy(pot::DeepPotential, step::Integer, structure)
     step > 0 || return nothing
-    return lock(pot.cache.lock) do
-        c = pot.cache
-        c.step == step && isequal(c.step_structure, structure) ? c.step_energy : nothing
+    c = pot.step_energy
+    return lock(c.lock) do
+        c.step == step && isequal(c.structure, structure) ? c.energy : nothing
     end
 end
 
@@ -354,11 +382,27 @@ function AtomsCalculators.energy_forces_virial(sys::AbstractSystem, pot::DeepPot
             virial=SMatrix{3, 3}(r.virial) * u"eV")
 end
 
+# The low-level interface: parameters and state as arguments. They are used as given, so
+# for a potential on a device they must already be there (as from `get_parameters`).
+AtomsCalculators.get_parameters(pot::DeepPotential) = pot.ps
+AtomsCalculators.get_state(pot::DeepPotential) = pot.st
+
+# Non-mutating: a potential with the new parameters or state, sharing the neighbor
+# candidates (which depend only on the structure) but not the energy cached for Molly.
+AtomsCalculators.set_parameters!(pot::DeepPotential, ps) = with_parameters(pot, ps, pot.st)
+AtomsCalculators.set_state!(pot::DeepPotential, st) = with_parameters(pot, pot.ps, st)
+
+function with_parameters(pot::DeepPotential, ps, st)
+    return DeepPotential(pot.model, ps, st, pot.device, pot.backend, pot.skin, pot.fparam, pot.aparam,
+                         pot.charge_spin, pot.cache, StepEnergy())
+end
+
 for (Property, key, method) in ((AtomsCalculators.Energy, :energy, :potential_energy),
                                 (AtomsCalculators.Forces, :forces, :forces),
                                 (AtomsCalculators.Virial, :virial, :virial))
     @eval function AtomsCalculators.calculate(::$Property, sys::AbstractSystem, pot::DeepPotential,
                                               ps=nothing, st=nothing; kwargs...)
-        return (; $key=AtomsCalculators.$method(sys, pot; kwargs...), state=nothing)
+        p = ps === nothing && st === nothing ? pot : with_parameters(pot, something(ps, pot.ps), something(st, pot.st))
+        return (; $key=AtomsCalculators.$method(sys, p; kwargs...), state=st)
     end
 end
