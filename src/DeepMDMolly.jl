@@ -24,6 +24,7 @@ import JSON
 import LuxCore
 import NNlib
 import PrecompileTools
+import Preferences
 using NNlib: batched_mul, batched_transpose
 
 export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp

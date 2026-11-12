@@ -285,6 +285,12 @@ function toy_graph_bytes(rng; compressed::Bool)
     return bytes
 end
 
+# Whether to precompile DPA-2 and DPA-3, which costs most of the precompilation time and
+# cache size; without it, their first call in a session compiles them. Set with
+# `Preferences.set_preferences!(DeepMDMolly, "precompile_message_passing" => false)` and
+# restart Julia (PrecompileTools' own "precompile_workload" preference skips all of it).
+const PRECOMPILE_MESSAGE_PASSING = Preferences.@load_preference("precompile_message_passing", true)
+
 PrecompileTools.@setup_workload begin
     rng = Xoshiro(0)
     x = [0.0 1.2 0.1 1.4 2.2; 0.0 0.3 1.3 1.1 0.4; 0.0 0.2 0.4 1.5 1.2]
@@ -308,21 +314,23 @@ PrecompileTools.@setup_workload begin
         end
         # As deepmd-kit's pretrained DPA-3.3-1M, DPA-3.2-5M and DPA-3.1-3M, in the single
         # precision they are stored in as well.
-        for (use_dist, sequential, charge_spin, numb_fparam) in ((true, true, true, 0), (true, false, false, 2),
-                                                                 (false, false, false, 0))
-            path = joinpath(mktempdir(), "toy.dp")
-            write_dp(path, Dict{String, Any}("model" => toy_dpa3_tree(rng; use_dist, sequential, charge_spin, numb_fparam)))
-            parameters = charge_spin ? (; charge_spin=(0, 1)) : numb_fparam > 0 ? (; fparam=zeros(numb_fparam)) : (;)
-            for precision in (Float64, Float32)
-                pot = DeepPotential(path; precision)
-                evaluate(x, cell, types, pot)
-                evaluate(x, cell, types, pot; parameters...)
+        if PRECOMPILE_MESSAGE_PASSING
+            for (use_dist, sequential, charge_spin, numb_fparam) in ((true, true, true, 0), (true, false, false, 2),
+                                                                     (false, false, false, 0))
+                path = joinpath(mktempdir(), "toy.dp")
+                write_dp(path, Dict{String, Any}("model" => toy_dpa3_tree(rng; use_dist, sequential, charge_spin, numb_fparam)))
+                parameters = charge_spin ? (; charge_spin=(0, 1)) : numb_fparam > 0 ? (; fparam=zeros(numb_fparam)) : (;)
+                for precision in (Float64, Float32)
+                    pot = DeepPotential(path; precision)
+                    evaluate(x, cell, types, pot)
+                    evaluate(x, cell, types, pot; parameters...)
+                end
             end
-        end
-        path = joinpath(mktempdir(), "toy.dp")
-        write_dp(path, Dict{String, Any}("model" => toy_dpa2_tree(rng)))
-        for precision in (Float64, Float32)
-            evaluate(x, cell, types, DeepPotential(path; precision))
+            path = joinpath(mktempdir(), "toy.dp")
+            write_dp(path, Dict{String, Any}("model" => toy_dpa2_tree(rng)))
+            for precision in (Float64, Float32)
+                evaluate(x, cell, types, DeepPotential(path; precision))
+            end
         end
         for compressed in (false, true)
             path = joinpath(mktempdir(), "toy.pb")
