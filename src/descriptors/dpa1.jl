@@ -119,10 +119,11 @@ end
 # The context with excluded neighbors' slots marked empty, and `keep` (1 × nnei × natoms,
 # or nothing without exclusions) to zero their rows of R. Also for se_e3_tebd.
 function excluded_as_padding(d, ctx)
-    any(d.excluded) || return (; ctx..., keep=nothing)
+    any(d.excluded) || return with_context(ctx; keep=nothing)
     keep = pair_keep(d.excluded, ctx, eltype(ctx.mask))
     kept = dropdims(keep; dims=1) .> 0
-    return (; ctx..., mask=ctx.mask .* kept, neighbor_types=ifelse.(kept, ctx.neighbor_types, ctx.padding_type), keep)
+    return with_context(ctx; mask=ctx.mask .* kept, neighbor_types=ifelse.(kept, ctx.neighbor_types, ctx.padding_type),
+                        keep)
 end
 ChainRulesCore.@non_differentiable excluded_as_padding(::Any, ::Any)
 

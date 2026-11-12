@@ -43,13 +43,10 @@ function charge_spin_embedding(d::DescrptHybrid)
     return isempty(embeddings) ? nothing : first(embeddings)
 end
 
-sub_context(ctx, slots) =
-    (; ctx..., mask=ctx.mask[slots, :], neighbor_types=ctx.neighbor_types[slots, :], index=ctx.index[slots, :])
-ChainRulesCore.@non_differentiable sub_context(::Any, ::Any)
 
 function descriptor_forward(d::DescrptHybrid, D, ctx, ps, st)
     # A view keeps the generic code path for views (see test/pullbacks.jl).
-    outs = [descriptor_forward(d.descriptors[k], view(D, :, d.slots[k], :), sub_context(ctx, d.slots[k]),
+    outs = [descriptor_forward(d.descriptors[k], view(D, :, d.slots[k], :), sub_context(ctx; slots=d.slots[k]),
                                ps[k], st[k])
             for k in eachindex(d.slots)]
     return reduce(vcat, outs)
@@ -58,7 +55,7 @@ end
 device_pullback(d::DescrptHybrid) = all(device_pullback, d.descriptors)
 
 function descriptor_pullback(d::DescrptHybrid, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
-    parts = [descriptor_pullback(d.descriptors[k], D[:, d.slots[k], :], sub_context(ctx, d.slots[k]), ps[k], st[k])
+    parts = [descriptor_pullback(d.descriptors[k], D[:, d.slots[k], :], sub_context(ctx; slots=d.slots[k]), ps[k], st[k])
              for k in eachindex(d.slots)]
     rows = cumsum([0; [size(first(part), 1) for part in parts]])
     function hybrid_pullback(Δ)
@@ -72,7 +69,7 @@ function descriptor_pullback(d::DescrptHybrid, D::AbstractArray{T, 3}, ctx, ps, 
 end
 
 descriptor_values(d::DescrptHybrid, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st) =
-    reduce(vcat, [descriptor_values(d.descriptors[k], D[:, d.slots[k], :], sub_context(ctx, d.slots[k]), ps[k], st[k])
+    reduce(vcat, [descriptor_values(d.descriptors[k], D[:, d.slots[k], :], sub_context(ctx; slots=d.slots[k]), ps[k], st[k])
                   for k in eachindex(d.slots)])
 
 # The neighbor lists and each descriptor's slots in them (see DescrptHybrid).

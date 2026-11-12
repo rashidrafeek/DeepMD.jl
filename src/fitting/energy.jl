@@ -60,7 +60,7 @@ function fitting_inputs(f::EnergyFitting, ctx, st)
     nat = length(ctx.types)
     parts = AbstractMatrix{eltype(st.bias_atom_e)}[]
     if f.numb_fparam > 0
-        fp = on_device_of(st.fparam_avg, something(get(ctx, :fparam, nothing), f.default_fparam))
+        fp = on_device_of(st.fparam_avg, something(ctx.fparam, f.default_fparam))
         push!(parts, repeat((fp .- st.fparam_avg) .* st.fparam_inv_std, 1, nat))
     end
     input_aparam(f) > 0 && push!(parts, (ctx.aparam .- st.aparam_avg) .* st.aparam_inv_std)

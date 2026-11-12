@@ -255,7 +255,7 @@ model_energies(m::LinearModel, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st) =
 # The weighted sum of the models' energies, each from `energies(model, D, ctx, ps, st)`.
 # The models get copies of their slots: a view would count as a device array (on_device).
 function linear_energies(energies, m::LinearModel, D, ctx, ps, st)
-    es = [energies(m.models[k], D[:, m.slots[k], :], sub_context(ctx, m.slots[k]), ps[k], st.models[k])
+    es = [energies(m.models[k], D[:, m.slots[k], :], sub_context(ctx; slots=m.slots[k]), ps[k], st.models[k])
           for k in eachindex(m.slots)]
     if m.zbl === nothing
         e = sum(eltype(D)(m.weights[k]) .* es[k] for k in eachindex(es))
@@ -268,7 +268,7 @@ function linear_energies(energies, m::LinearModel, D, ctx, ps, st)
 end
 
 function model_pullback(m::LinearModel, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
-    parts = [model_pullback(m.models[k], D[:, m.slots[k], :], sub_context(ctx, m.slots[k]), ps[k], st.models[k])
+    parts = [model_pullback(m.models[k], D[:, m.slots[k], :], sub_context(ctx; slots=m.slots[k]), ps[k], st.models[k])
              for k in eachindex(m.slots)]
     es = map(first, parts)
     nat = size(D, 3)

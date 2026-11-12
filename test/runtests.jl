@@ -1,5 +1,6 @@
 using DeepMDMolly
 using ADTypes: AutoZygote
+using Zygote   # loads the package's Zygote extension
 using Random
 using Test
 

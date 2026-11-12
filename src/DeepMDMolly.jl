@@ -25,7 +25,6 @@ import LuxCore
 import NNlib
 import PrecompileTools
 using NNlib: batched_mul, batched_transpose
-import Zygote
 
 export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp
 # Public but not exported: their names are common in other packages.

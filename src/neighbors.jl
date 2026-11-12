@@ -234,6 +234,64 @@ function AtomOrder(types::AbstractVector{<:Integer}, ntypes::Integer)
 end
 
 """
+    ModelContext
+
+What a model needs about a structure besides the displacements `D`, in model atom order:
+
+- `mask` (nnei × natoms): 1 for real neighbors, 0 for empty or excluded slots;
+- `types`: each atom's type, and `ranges`, the atoms of each type;
+- `neighbor_types` (nnei × natoms): each slot's neighbor type, `padding_type` for empty
+  slots (the first atom's type, as in deepmd-kit);
+- `index` (nnei × natoms): each slot's neighbor atom, the atom itself for empty slots;
+- `fparam`, `aparam`, `charge_spin`: the checked inputs of [`ModelInputs`](@ref), or
+  `nothing`;
+- `keep` (1 × nnei × natoms): with type exclusions, 0 for the slots of excluded pairs,
+  set by `excluded_as_padding`; otherwise `nothing`.
+
+[`sub_context`](@ref) selects slots and atoms, and `with_context` replaces fields.
+"""
+struct ModelContext{M, TY, R, NT, I, F, A, C, K}
+    mask::M
+    types::TY
+    ranges::R
+    neighbor_types::NT
+    padding_type::Int
+    index::I
+    fparam::F
+    aparam::A
+    charge_spin::C
+    keep::K
+end
+
+# The context with the given fields replaced.
+function with_context(c::ModelContext; kwargs...)
+    field(name) = haskey(kwargs, name) ? kwargs[name] : getfield(c, name)
+    return ModelContext(map(field, fieldnames(ModelContext))...)
+end
+ChainRulesCore.@non_differentiable with_context(::Any)
+
+"""
+    sub_context(ctx; slots=:, atoms=:)
+
+The context of some neighbor slots (the slots of one part of a hybrid descriptor or linear
+model, or a shorter nested list) and some atoms. A chunk of atoms must have a single type:
+its `ranges` are then that type's `1:length(atoms)`.
+"""
+function sub_context(c::ModelContext; slots=Colon(), atoms=Colon())
+    ranges = atoms isa Colon ? c.ranges :
+             (t = findfirst(r -> first(atoms) in r, c.ranges);
+              [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(c.ranges)])
+    return ModelContext(c.mask[slots, atoms], c.types[atoms], ranges, c.neighbor_types[slots, atoms],
+                        c.padding_type, c.index[slots, atoms], c.fparam,
+                        c.aparam === nothing ? nothing : c.aparam[:, atoms], c.charge_spin,
+                        c.keep === nothing ? nothing : c.keep[:, slots, atoms])
+end
+ChainRulesCore.@non_differentiable sub_context(::Any)
+
+# Its arrays on a device (see `to_device`).
+move(device, c::ModelContext) = ModelContext(map(f -> move(device, getfield(c, f)), fieldnames(ModelContext))...)
+
+"""
     PaddedNeighbors
 
 The padded neighbor slots of every atom for all of a model's `NeighborSpec`s, stacked

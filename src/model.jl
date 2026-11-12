@@ -22,7 +22,7 @@ total_energy(D, model, ps, st, ctx) = sum(atomic_energies(model, D, ctx, ps, st)
 
 A deepmd-kit energy model as a Lux layer. Called as `model((D, ctx), ps, st)`, it returns
 the energy of each atom, in model atom order (sorted by type), where `D` holds the padded
-displacements (3 × nnei × natoms) and `ctx = (; mask, types, ranges)` comes from
+displacements (3 × nnei × natoms) and `ctx` is a [`ModelContext`](@ref), from
 [`PaddedNeighbors`](@ref) and [`AtomOrder`](@ref).
 
 Pairs of types with `pair_excluded[ti, tj]` (deepmd-kit's `pair_exclude_types`) are not
@@ -143,14 +143,6 @@ function atom_chunks(m::AbstractEnergyModel, ctx; target_bytes::Integer=2^20, ma
     return [r[i:min(i + n - 1, end)] for r in ctx.ranges for i in 1:n:length(r)]
 end
 
-function chunk_context(ctx, atoms)
-    t = findfirst(r -> first(atoms) in r, ctx.ranges)
-    ranges = [u == t ? (1:length(atoms)) : (1:0) for u in eachindex(ctx.ranges)]
-    return (; mask=ctx.mask[:, atoms], types=ctx.types[atoms], ranges,
-              neighbor_types=ctx.neighbor_types[:, atoms], ctx.padding_type, index=ctx.index[:, atoms],
-              ctx.fparam, aparam=ctx.aparam === nothing ? nothing : ctx.aparam[:, atoms], ctx.charge_spin)
-end
-
 """
     chunked_energies(model, D, ctx, ps, st; gradient=true) -> (atom_energies, ∂E/∂D)
 
@@ -172,7 +164,7 @@ function chunked_energies(m::AbstractEnergyModel, D::AbstractArray{T, 3}, ctx, p
     # Devices take much larger chunks, which they evaluate in parallel.
     chunks = on_device(D) ? atom_chunks(m, ctx; target_bytes=2^28, max_atoms=size(D, 3)) : atom_chunks(m, ctx)
     foreach_chunk(chunks, D) do atoms
-        Dc, cctx = D[:, :, atoms], chunk_context(ctx, atoms)
+        Dc, cctx = D[:, :, atoms], sub_context(ctx; atoms)
         if gradient
             ec, back = model_pullback(m, Dc, cctx, ps, st)
             G[:, :, atoms] .= back(ones_like(length(atoms)))

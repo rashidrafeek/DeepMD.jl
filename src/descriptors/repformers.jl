@@ -466,12 +466,12 @@ function chunked_pullback(d, D::AbstractArray{T, 3}, ctx, ps, st) where {T}
     chunks = [r[i:min(i + n - 1, end)] for r in ctx.ranges for i in 1:n:length(r)]
     desc = zeros_like(D, T, output_dim(d), size(D, 3))
     foreach_chunk(chunks, D) do atoms
-        desc[:, atoms] .= descriptor_forward(d, D[:, :, atoms], chunk_context(ctx, atoms), ps, st)
+        desc[:, atoms] .= descriptor_forward(d, D[:, :, atoms], sub_context(ctx; atoms), ps, st)
     end
     function chunked_back(Δ)
         ΔD = zeros_like(D, T, size(D))
         foreach_chunk(chunks, D) do atoms
-            _, back = descriptor_pullback(d, D[:, :, atoms], chunk_context(ctx, atoms), ps, st)
+            _, back = descriptor_pullback(d, D[:, :, atoms], sub_context(ctx; atoms), ps, st)
             ΔD[:, :, atoms] .= back(Δ[:, atoms])
         end
         return ΔD

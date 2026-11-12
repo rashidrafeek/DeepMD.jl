@@ -54,8 +54,7 @@ deepmd-kit's nested neighbor lists (`build_multiple_neighbor_list`).
 function sub_list(D, ctx, nsel::Integer, rcut)
     slots = 1:nsel
     mask = nested_mask(D, ctx.mask, nsel, rcut)
-    neighbor_types = ifelse.(mask .> 0, ctx.neighbor_types[slots, :], ctx.padding_type)
-    return D[:, slots, :], (; ctx..., mask, neighbor_types, index=ctx.index[slots, :])
+    return D[:, slots, :], nested_context(ctx, slots, mask)
 end
 
 function nested_mask(D::AbstractArray{T, 3}, mask, nsel, rcut) where {T}
@@ -64,6 +63,12 @@ function nested_mask(D::AbstractArray{T, 3}, mask, nsel, rcut) where {T}
     return m .* (r2 .<= T(rcut)^2)
 end
 ChainRulesCore.@non_differentiable nested_mask(::Any, ::Any, ::Any, ::Any)
+
+function nested_context(ctx, slots, mask)
+    c = sub_context(ctx; slots)
+    return with_context(c; mask, neighbor_types=ifelse.(mask .> 0, c.neighbor_types, c.padding_type))
+end
+ChainRulesCore.@non_differentiable nested_context(::Any, ::Any, ::Any)
 
 # The blocks' parameters with the shared type embedding.
 with_type_embedding(p, ps) = (; p..., type_embedding=ps.type_embedding)

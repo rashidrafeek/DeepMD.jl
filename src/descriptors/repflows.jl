@@ -192,7 +192,7 @@ scales fixed by `sel`. So a large `sel`, as dynamic selection allows, costs noth
 function trim_slots(b::DescrptBlockRepflows, D, ctx, davg, dstd)
     slots = 1:last_slot(ctx.mask)
     a = last_slot(angle_mask(D, ctx.mask, min(b.a_sel, length(slots)), b.a_rcut))
-    return D[:, slots, :], sub_context(ctx, slots), davg[:, slots, :], dstd[:, slots, :], a
+    return D[:, slots, :], sub_context(ctx; slots), davg[:, slots, :], dstd[:, slots, :], a
 end
 
 # The initial edge input, h2, the angle input (cosines / √π), the switch weights and the

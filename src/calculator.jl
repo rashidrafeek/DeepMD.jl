@@ -51,9 +51,10 @@ works as a general interaction in Molly through the package extension.
   `precision=Float32` on consumer GPUs, which are slow in double precision.
 - `backend`: how forces are differentiated. `nothing` (the default) uses the package's
   hand-written derivatives; alternatively a DifferentiationInterface backend such as
-  `AutoZygote()`, or `AutoEnzyme(; mode=Enzyme.set_runtime_activity(Enzyme.Reverse))`
-  after loading Enzyme. Zygote currently fails on this package's code when Molly (through
-  Distributions) is loaded on Julia 1.13, so keep the default with Molly.
+  `AutoZygote()` after loading Zygote, or
+  `AutoEnzyme(; mode=Enzyme.set_runtime_activity(Enzyme.Reverse))` after loading Enzyme.
+  Zygote currently fails on this package's code when Molly (through Distributions) is
+  loaded on Julia 1.13, so keep the default with Molly.
 - `skin` (Å): candidate neighbors are found within `rcut + skin` and reused until an atom
   moves more than `skin / 2` or the cell changes. Use 0 to search on every call.
 - `species`: how the atoms of AtomsBase and Molly systems map to the model's type map,
@@ -187,8 +188,8 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
     # Empty slots of mixed-type neighbor lists take the type of the first atom, as in
     # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).
     neighbor_types = ifelse.(nb.mask .> 0, order.types[nb.index], types[1])
-    ctx = (; mask=nb.mask, types=order.types, ranges=order.ranges, neighbor_types, padding_type=types[1],
-           index=nb.index, fparam=fp, aparam=ap, charge_spin=cs)
+    ctx = ModelContext(nb.mask, order.types, order.ranges, neighbor_types, Int(types[1]), nb.index, fp, ap, cs,
+                       nothing)
     return nb, order, ctx
 end
 
@@ -322,7 +323,8 @@ end
 
 # The total energy, its gradient with respect to D, and the per-atom energies, or nothing
 # if the backend gives only the total. The default backend uses the hand-written
-# derivatives for CPU arrays, which give the per-atom energies, and Zygote otherwise.
+# derivatives for CPU arrays, which give the per-atom energies, and Zygote otherwise
+# (which needs Zygote loaded; every model in this package has device derivatives).
 function energy_and_gradient(::Nothing, D::Array{<:CPUFloat, 3}, model, ps, st, ctx)
     e, G = chunked_energies(model, D, ctx, ps, st)
     return sum(e), G, e
@@ -340,12 +342,6 @@ function energy_and_gradient(backend, D, model, ps, st, ctx)
     return energy, G, nothing
 end
 
-# Differentiating a closure lets Zygote skip the unused parameter gradients, which it
-# would build for DifferentiationInterface's constant arguments.
-function energy_and_gradient(::AutoZygote, D, model, ps, st, ctx)
-    energy, back = Zygote.pullback(D -> total_energy(D, model, ps, st, ctx), D)
-    return energy, only(back(one(energy))), nothing
-end
 
 # Gradients with respect to D of Σᵢ w[i] eᵢ, for each weight vector w (model order).
 function weighted_gradients(::Nothing, D::Array{T, 3}, model, ps, st, ctx, weights) where {T <: CPUFloat}
@@ -363,10 +359,6 @@ function weighted_gradients(backend, D, model, ps, st, ctx, weights)
                         DI.Constant(ctx), DI.Constant(w)) for w in weights]
 end
 
-function weighted_gradients(::AutoZygote, D, model, ps, st, ctx, weights)
-    _, back = Zygote.pullback(D -> atomic_energies(model, D, ctx, ps, st), D)
-    return [only(back(w)) for w in weights]
-end
 
 weighted_energy(D, model, ps, st, ctx, w) = sum(w .* atomic_energies(model, D, ctx, ps, st))
 
