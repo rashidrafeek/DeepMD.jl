@@ -243,8 +243,8 @@ What a model needs about a structure besides the displacements `D`, in model ato
 - `neighbor_types` (nnei × natoms): each slot's neighbor type, `padding_type` for empty
   slots (the first atom's type, as in deepmd-kit);
 - `index` (nnei × natoms): each slot's neighbor atom, the atom itself for empty slots;
-- `fparam`, `aparam`, `charge_spin`: the checked inputs of [`ModelInputs`](@ref), or
-  `nothing`;
+- `fparam`, `aparam`, `charge_spin`: the frame and atomic parameters and the total charge
+  and multiplicity, checked against the model, or `nothing`;
 - `keep` (1 × nnei × natoms): with type exclusions, 0 for the slots of excluded pairs,
   set by `excluded_as_padding`; otherwise `nothing`.
 
