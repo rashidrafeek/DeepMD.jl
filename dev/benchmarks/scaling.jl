@@ -19,10 +19,10 @@ function main(model="se_e2_a", structure="large_cubic")
             Threads.nthreads(), BLAS.get_num_threads())
     for n in 1:3
         x, cell, types = replicate(x0, cell0, types0, n)
-        evaluate(pot, x, cell, types)
+        evaluate(x, cell, types, pot)
         # Medians include garbage collection, which a real simulation pays too.
-        t_e = median(@elapsed(evaluate(pot, x, cell, types; forces=false, atomic=true)) for _ in 1:20)
-        t_f = median(@elapsed(evaluate(pot, x, cell, types)) for _ in 1:20)
+        t_e = median(@elapsed(evaluate(x, cell, types, pot; forces=false, atomic=true)) for _ in 1:20)
+        t_f = median(@elapsed(evaluate(x, cell, types, pot)) for _ in 1:20)
         @printf("%6d atoms: energy %8.2f ms, forces %8.2f ms (%.1f µs/atom, %.1f× energy)\n",
                 size(x, 2), 1e3t_e, 1e3t_f, 1e6t_f / size(x, 2), t_f / t_e)
     end

@@ -20,7 +20,7 @@ h5open(joinpath(fixtures, "references.h5")) do f
         pot = DeepPotential(joinpath(fixtures, "models", "\$model.dp"); skin=0.0)
         ref = read(f["models/\$model/\$config/force"])
         for _ in 1:5
-            r = evaluate(pot, x, cell, types; atomic=true)
+            r = evaluate(x, cell, types, pot; atomic=true)
             global worst = max(worst, maximum(abs, r.forces - ref; init=0.0))
         end
     end

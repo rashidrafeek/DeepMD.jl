@@ -67,4 +67,43 @@ end
     slab = FlexibleSystem([Atom(:O, [0.0, 0, 0]u"Å"), Atom(:H, [1.0, 0, 0]u"Å")];
                           cell_vectors=box, periodicity=(true, true, false))
     @test_throws ArgumentError AtomsCalculators.potential_energy(slab, pot)
+    # The potential is the last argument.
+    (; x, cell, types) = fixture_config("cluster")
+    @test_throws "last argument" evaluate(pot, x, cell, types)
+end
+
+# Atoms map to the type map by atom name, symbol and element, or through `species`.
+@testset "species" begin
+    pot = DeepPotential(model_path("se_e2_a"))
+    (; x, cell, types) = fixture_config("cluster")
+    e = evaluate(x, cell, types, pot).energy
+    named(i, t) = Atom(ChemicalSpecies(SYMBOLS[t]; atom_name=Symbol(SYMBOLS[t], :W)), SVector{3}(x[:, i])u"Å")
+    sys_named = isolated_system([named(i, t) for (i, t) in enumerate(types)])
+    @test ustrip(AtomsCalculators.potential_energy(sys_named, pot)) ≈ e      # OW is an O
+    deuterated = [Atom(t == 2 ? :D : SYMBOLS[t], SVector{3}(x[:, i])u"Å") for (i, t) in enumerate(types)]
+    @test ustrip(AtomsCalculators.potential_energy(isolated_system(deuterated), pot)) ≈ e
+    # A mapping applies to the most specific name it covers: here OW atoms count as H.
+    swapped = DeepPotential(model_path("se_e2_a"); species=Dict(:OW => "H", "HW" => "O"))
+    e_swapped = evaluate(x, cell, replace(types, 1 => 2, 2 => 1), pot).energy
+    @test ustrip(AtomsCalculators.potential_energy(sys_named, swapped)) ≈ e_swapped
+    @test_throws "not in the type map" DeepPotential(model_path("se_e2_a"); species=Dict(:D => "D"))
+    @test_throws "species keyword" AtomsCalculators.potential_energy(
+        isolated_system([Atom(:Fe, [0.0, 0, 0]u"Å")]), pot)
+end
+
+# The total charge and spin multiplicity come from the system's properties, unless given.
+@testset "charge and multiplicity of AtomsBase systems" begin
+    pot = DeepPotential(model_path("dpa3_charge_spin"))
+    (; x, cell, types) = fixture_config("cluster")
+    atoms = [Atom(SYMBOLS[t], SVector{3}(x[:, i])u"Å") for (i, t) in enumerate(types)]
+    e_ion = evaluate(x, cell, types, pot; charge_spin=(1, 2)).energy
+    e_neutral = evaluate(x, cell, types, pot; charge_spin=(0, 1)).energy
+    ion = isolated_system(atoms; charge=1.0 * AtomsBase.UnitfulAtomic.e_au, multiplicity=2)
+    @test ustrip(AtomsCalculators.potential_energy(ion, pot)) ≈ e_ion
+    @test ustrip(AtomsCalculators.potential_energy(ion, pot; charge_spin=(0, 1))) ≈ e_neutral
+    @test evaluate(ion, pot).energy ≈ e_ion
+    @test evaluate(isolated_system(atoms), pot).energy ≈ evaluate(x, cell, types, pot).energy
+    # Models without a charge and spin embedding ignore the properties.
+    plain = DeepPotential(model_path("se_e2_a"))
+    @test evaluate(ion, plain).energy ≈ evaluate(x, cell, types, plain).energy
 end

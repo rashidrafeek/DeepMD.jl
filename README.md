@@ -168,7 +168,7 @@ simulate!(sys, VelocityVerlet(dt=0.001u"ps"), 10_000)
 ### Lower level
 
 ```julia
-r = evaluate(pot, coords, cell, types; atomic=true)
+r = evaluate(coords, cell, types, pot; atomic=true)
 ```
 
 This mirrors deepmd-kit's `DeepPot.eval`, in Å and eV. `coords` is 3 × natoms, `cell` has
@@ -177,7 +177,7 @@ type map. It returns the energy, forces, virial, and with `atomic = true` per-at
 energies and virials.
 
 Models with frame or atomic parameters take them as `fparam` (a vector) and `aparam` (one
-column per atom): `evaluate(pot, coords, cell, types; fparam, aparam)`. The AtomsCalculators
+column per atom): `evaluate(coords, cell, types, pot; fparam, aparam)`. The AtomsCalculators
 functions take the same keywords, and `DeepPotential(path; fparam, aparam)` sets them for
 calls without them, such as Molly's. Without `fparam`, a model's `default_fparam` is used.
 
@@ -194,7 +194,7 @@ take effect on the next evaluation.
 using CUDA, DeepMDMolly
 
 pot = DeepPotential("model.dp"; precision=Float32, device=CuArray)
-r = evaluate(pot, coords, cell, types)
+r = evaluate(coords, cell, types, pot)
 ```
 
 `device` is a function that moves a CPU array to the device and keeps its element type,

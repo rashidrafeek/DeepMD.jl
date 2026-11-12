@@ -34,14 +34,14 @@ h5open(joinpath(work, "structures.h5")) do f
             g = f[name]
             # Written by h5py with vectors as rows, so read with vectors as columns.
             x, cell, types = read(g["coord"]), read(g["cell"]), read(g["atype"]) .+ 1
-            r = evaluate(pot, x, cell, types)
+            r = evaluate(x, cell, types, pot)
             ref = g[model]
             ΔE = abs(r.energy - read(ref["energy"]))
             ΔF = maximum(abs, r.forces - read(ref["force"]))
             ΔW = maximum(abs, r.virial - read(ref["virial"]))
-            evaluate(pot, x, cell, types)
+            evaluate(x, cell, types, pot)
             # Shift the positions slightly so that no evaluation reuses a cached result.
-            stats = [@timed(evaluate(pot, x .+ 1e-6k, cell, types)) for k in 1:10]
+            stats = [@timed(evaluate(x .+ 1e-6k, cell, types, pot)) for k in 1:10]
             t = [s.time for s in stats]
             ms, fastest, gc = 1000median(t), 1000minimum(t), 100sum(s.gctime for s in stats) / sum(t)
             @printf("%-26s %6d atoms: %8.1f ms (fastest %.1f), GC %2.0f%%; |ΔE| %.0e eV, |ΔF| %.0e eV/Å, |ΔW| %.0e eV\n",

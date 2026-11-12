@@ -29,10 +29,10 @@ cell_matrix(b) = throw(ArgumentError("unsupported boundary $(typeof(b)) for Deep
 function model_types(sys::System, pot::DeepPotential)
     isempty(sys.atoms_data) &&
         throw(ArgumentError("DeepPotential needs atoms_data with elements matching the type map $(type_map(pot))"))
-    tm = type_map(pot)
     return map(sys.atoms_data) do ad
-        t = findfirst(==(ad.element), tm)
-        t === nothing && throw(ArgumentError("element \"$(ad.element)\" is not in the model's type map $tm"))
+        t = DeepMDMolly.model_type(pot, (ad.element,))
+        t === nothing && throw(ArgumentError("element \"$(ad.element)\" is not in the model's type map " *
+                                             "$(type_map(pot)); map it with the species keyword"))
         t
     end
 end
@@ -72,7 +72,7 @@ function AtomsCalculators.forces!(fs::AbstractVector, sys::System{3, AT, T}, pot
                                   needs_vir::Bool=false, buffers=nothing, step_n::Integer=0,
                                   kwargs...) where {AT, T}
     structure = molly_structure(sys, pot)
-    r = evaluate(pot, structure...)
+    r = evaluate(structure..., pot)
     DeepMDMolly.remember_step_energy!(pot, step_n, structure, r.energy)
     F = [SVector{3, T}(r.forces[1, i], r.forces[2, i], r.forces[3, i]) for i in axes(r.forces, 2)]
     inc = force_to_units.(F, Ref(sys.force_units))
@@ -94,7 +94,7 @@ function AtomsCalculators.potential_energy(sys::System{3, AT, T}, pot::DeepPoten
                                            step_n::Integer=0, kwargs...) where {AT, T}
     structure = molly_structure(sys, pot)
     e = DeepMDMolly.step_energy(pot, step_n, structure)
-    e === nothing && (e = evaluate(pot, structure...; forces=false).energy)
+    e === nothing && (e = evaluate(structure..., pot; forces=false).energy)
     return energy_to_units(T(e), sys.energy_units)
 end
 

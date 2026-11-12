@@ -11,6 +11,7 @@ using LinearAlgebra: BLAS, cross, det, dot, norm
 using Random: AbstractRNG, Xoshiro
 using StaticArrays: SMatrix, SVector
 using Unitful: @u_str, ustrip
+import Unitful
 using AtomsBase: AbstractSystem
 import AtomsBase
 import AtomsCalculators
@@ -27,6 +28,10 @@ using NNlib: batched_mul, batched_transpose
 import Zygote
 
 export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp
+# Public but not exported: their names are common in other packages.
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Meta.parse("public type_map, cutoff, neighbor_rebuilds"))
+end
 
 include("io/dpfile.jl")
 include("io/tfgraph.jl")

@@ -120,7 +120,7 @@ end
     h5open(joinpath(FIXTURES, "lj_reference.h5")) do f
         for k in 0:2
             g = f["frame_$k"]
-            r = evaluate(pot, read(g["coord"]), read(g["cell"]), read(g["atype"]) .+ 1)
+            r = evaluate(read(g["coord"]), read(g["cell"]), read(g["atype"]) .+ 1, pot)
             @test r.energy ≈ read(g["energy"]) atol = 1e-10
             @test r.forces ≈ read(g["force"]) atol = 1e-10
             @test r.virial ≈ read(g["virial"]) atol = 1e-10
@@ -134,7 +134,7 @@ end
     KE = ustrip(u"kJ/mol", kinetic_energy(sys))
     @test all(isfinite, E)
     @test maximum(abs, E .- E[1]) < 1e-3 * KE
-    @test pot.cache.rebuilds > 1    # candidates were rebuilt as atoms moved
+    @test DeepMDMolly.neighbor_rebuilds(pot) > 1    # candidates were rebuilt as atoms moved
 
     # NPT with the stochastic cell rescale barostat, which uses the virial. The target is
     # the system's own mean pressure, keeping the box near the training densities.

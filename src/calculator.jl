@@ -25,11 +25,20 @@ end
 
 StepEnergy() = StepEnergy(0, nothing, 0.0, ReentrantLock())
 
+# What a model takes besides the structure, as given by the caller (checked in `prepare`):
+# frame parameters, atomic parameters, and the total charge and spin multiplicity, each
+# `nothing` if not given.
+struct ModelInputs
+    fparam::Any
+    aparam::Any
+    charge_spin::Any
+end
+
 """
-    DeepPotential(path; precision=Float64, device=nothing, backend=nothing, skin=1.0, fparam=nothing,
-                  aparam=nothing, charge_spin=nothing)
-    DeepPotential(model, ps, st; device=nothing, backend=nothing, skin=1.0, fparam=nothing, aparam=nothing,
-                  charge_spin=nothing)
+    DeepPotential(path; precision=Float64, device=nothing, backend=nothing, skin=1.0, species=nothing,
+                  fparam=nothing, aparam=nothing, charge_spin=nothing)
+    DeepPotential(model, ps, st; device=nothing, backend=nothing, skin=1.0, species=nothing,
+                  fparam=nothing, aparam=nothing, charge_spin=nothing)
 
 A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file or a
 TensorFlow frozen model (`.pb`, compressed or not); convert PyTorch models with
@@ -47,9 +56,16 @@ works as a general interaction in Molly through the package extension.
   Distributions) is loaded on Julia 1.13, so keep the default with Molly.
 - `skin` (Å): candidate neighbors are found within `rcut + skin` and reused until an atom
   moves more than `skin / 2` or the cell changes. Use 0 to search on every call.
+- `species`: how the atoms of AtomsBase and Molly systems map to the model's type map,
+  for names that are not entries of it, as a dictionary from names (symbols or strings) to
+  entries: for example `Dict(:D => "H")`. AtomsBase atoms are looked up by their
+  `atom_name` (such as `:OW` for `ChemicalSpecies(:O; atom_name=:OW)`), then by their
+  symbol (`:D` for deuterium), then by their element; Molly atoms by `atoms_data` elements.
+  Each name is matched as given unless the dictionary maps it.
 - `fparam`, `aparam`, `charge_spin`: the frame and atomic parameters, and the total charge
   and spin multiplicity, for models that take them (see [`evaluate`](@ref)), used when a
-  call does not give its own, as in Molly simulations.
+  call does not give its own, as in Molly simulations. For AtomsBase systems with the
+  properties `:charge` and `:multiplicity`, those come before `charge_spin`.
 
 Calls on one `DeepPotential` from several tasks are safe: only the update of its cached
 neighbor candidates is serialized, and the models run concurrently. The candidates are
@@ -67,27 +83,59 @@ struct DeepPotential{M <: AbstractEnergyModel, P, S, Dev, B, T}
     device::Dev
     backend::B
     skin::T
-    fparam::Any
-    aparam::Any
-    charge_spin::Any
+    species::Dict{Symbol, String}
+    inputs::ModelInputs
     cache::NeighborCache
     step_energy::StepEnergy
 end
 
 function DeepPotential(model::AbstractEnergyModel, ps, st; device=nothing, backend=nothing, skin::Real=1.0,
-                       fparam=nothing, aparam=nothing, charge_spin=nothing)
+                       species=nothing, fparam=nothing, aparam=nothing, charge_spin=nothing)
     T = float_type(model, ps)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
-    return DeepPotential(model, to_device(device, ps), to_device(device, st), device, backend, T(skin), fparam,
-                         aparam, charge_spin, NeighborCache(), StepEnergy())
+    names = Dict{Symbol, String}(Symbol(k) => String(v) for (k, v) in something(species, ()))
+    for (k, v) in names
+        v in model.type_map || throw(ArgumentError("species maps $k to \"$v\", which is not in the type map"))
+    end
+    return DeepPotential(model, to_device(device, ps), to_device(device, st), device, backend, T(skin), names,
+                         ModelInputs(fparam, aparam, charge_spin), NeighborCache(), StepEnergy())
 end
 
 DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
     DeepPotential(load_model(path; precision)...; kwargs...)
 
+"""
+    type_map(pot)
+
+The model's type map: the name of each atom type, indexed by the types `evaluate` takes.
+"""
 type_map(pot::DeepPotential) = pot.model.type_map
-float_type(::DeepPotential{M, P, S, Dev, B, T}) where {M, P, S, Dev, B, T} = T
+
+"""
+    cutoff(pot)
+
+The model's cutoff radius in Å (the largest, for models with several neighbor lists).
+"""
 cutoff(pot::DeepPotential) = cutoff(pot.model)
+
+"""
+    neighbor_rebuilds(pot)
+
+How many times `pot` has searched for candidate neighbors, which it reuses between calls
+until atoms move more than `skin / 2` or the cell changes.
+"""
+neighbor_rebuilds(pot::DeepPotential) = pot.cache.rebuilds
+
+float_type(::DeepPotential{M, P, S, Dev, B, T}) where {M, P, S, Dev, B, T} = T
+
+# The 1-based type of an atom known by `names`, most specific first, or nothing.
+function model_type(pot::DeepPotential, names)
+    for name in names
+        t = findfirst(==(get(pot.species, Symbol(name), String(Symbol(name)))), type_map(pot))
+        t === nothing || return t
+    end
+    return nothing
+end
 
 # Universal models' type maps (all 118 elements) are shortened to their ends.
 function Base.show(io::IO, pot::DeepPotential)
@@ -122,15 +170,15 @@ function current_neighbors!(cache::NeighborCache, x::AbstractMatrix, cell, rc, s
     return x64, cache.candidates
 end
 
-function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
-                 fparam=pot.fparam, aparam=pot.aparam, charge_spin=pot.charge_spin)
+function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer},
+                 inputs::ModelInputs=pot.inputs)
     size(x, 1) == 3 || throw(DimensionMismatch("coordinates must be a 3 × natoms matrix"))
     length(types) == size(x, 2) || throw(DimensionMismatch("need one type per atom"))
     cell === nothing || size(cell) == (3, 3) || throw(DimensionMismatch("cell must be 3 × 3"))
     check_structure(x, cell)
     order = AtomOrder(types, ntypes(pot.model))
-    fp, ap = parameter_inputs(parameter_fitting(pot.model), fparam, aparam, order)
-    cs = charge_spin_input(charge_spin_embedding(pot.model), charge_spin)
+    fp, ap = parameter_inputs(parameter_fitting(pot.model), inputs.fparam, inputs.aparam, order)
+    cs = charge_spin_input(charge_spin_embedding(pot.model), inputs.charge_spin)
     specs = neighbor_specs(pot.model)
     nb = lock(pot.cache.lock) do
         xu, cand = current_neighbors!(pot.cache, x, cell, cutoff(pot), pot.skin)
@@ -191,8 +239,8 @@ function parameter_inputs(f::EnergyFitting, fparam, aparam, order::AtomOrder)
 end
 
 """
-    evaluate(pot, coords, cell, types; forces=true, atomic=false, fparam=pot.fparam, aparam=pot.aparam,
-             charge_spin=pot.charge_spin)
+    evaluate(coords, cell, types, pot; forces=true, atomic=false, fparam, aparam, charge_spin)
+    evaluate(sys, pot; kwargs...)
 
 Evaluate `pot` on one structure, in deepmd-kit's units (Å, eV):
 
@@ -207,15 +255,19 @@ Evaluate `pot` on one structure, in deepmd-kit's units (Å, eV):
   the structure's total charge and spin multiplicity, two integers such as `(0, 1)`, or
   `nothing` for the model's `default_chg_spin`.
 
+The keywords default to the potential's (see [`DeepPotential`](@ref)). An AtomsBase
+system `sys` gives the coordinates, cell and types (through the potential's `species`
+mapping), and with the properties `:charge` and `:multiplicity`, the default `charge_spin`.
+
 Returns `(; energy, forces, virial)` with forces 3 × natoms and the virial
 `W = Σ r ⊗ f` (3 × 3, not divided by the volume). With `atomic = true`, also
 `atom_energy` and `atom_virial` (3 × 3 × natoms). With `forces = false`, only the
 energies.
 """
-function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVector{<:Integer};
-                  forces::Bool=true, atomic::Bool=false, fparam=pot.fparam, aparam=pot.aparam,
-                  charge_spin=pot.charge_spin)
-    nb, order, ctx = prepare(pot, x, cell, types; fparam, aparam, charge_spin)
+function evaluate(x::AbstractMatrix, cell, types::AbstractVector{<:Integer}, pot::DeepPotential;
+                  forces::Bool=true, atomic::Bool=false, fparam=pot.inputs.fparam, aparam=pot.inputs.aparam,
+                  charge_spin=pot.inputs.charge_spin)
+    nb, order, ctx = prepare(pot, x, cell, types, ModelInputs(fparam, aparam, charge_spin))
     (; model, ps, st, device) = pot
     D, dctx = to_device(device, nb.D), to_device(device, ctx)
     if !forces
@@ -236,6 +288,10 @@ function evaluate(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVe
     e === nothing && (e = host(atom_energies(model, D, dctx, ps, st)))
     return (; energy, fv.forces, fv.virial, atom_energy=e[order.iperm], fv.atom_virial)
 end
+
+# The potential used to be the first argument.
+evaluate(pot::DeepPotential, x, cell, types; kwargs...) =
+    throw(ArgumentError("the potential is now the last argument: evaluate(coords, cell, types, pot)"))
 
 # Per-atom energies without derivatives, on all threads for CPU arrays.
 atom_energies(model, D::Array{<:CPUFloat, 3}, ctx, ps, st) =
@@ -331,29 +387,54 @@ function structure_arrays(sys::AbstractSystem, pot::DeepPotential)
         throw(ArgumentError("DeePMD supports only fully periodic or fully nonperiodic systems"))
     x = reduce(hcat, [ustrip.(u"Å", AtomsBase.position(sys, i)) for i in 1:length(sys)])
     cell = any(pbc) ? reduce(hcat, [ustrip.(u"Å", v) for v in AtomsBase.cell_vectors(sys)]) : nothing
-    tm = type_map(pot)
     types = map(1:length(sys)) do i
-        sym = string(AtomsBase.atomic_symbol(sys, i))
-        t = findfirst(==(sym), tm)
-        t === nothing && throw(ArgumentError("species $sym is not in the model's type map $tm"))
+        names = species_names(sys, i)
+        t = model_type(pot, names)
+        t === nothing && throw(ArgumentError("species $(first(names)) is not in the model's type map " *
+                                             "$(type_map(pot)); map it with the species keyword"))
         t
     end
     return x, cell, types
 end
 
-evaluate(sys::AbstractSystem, pot::DeepPotential; kwargs...) =
-    evaluate(pot, structure_arrays(sys, pot)...; kwargs...)
+# An atom's names, most specific first: its atom name, symbol (isotopes have their own,
+# such as :D) and element.
+function species_names(sys::AbstractSystem, i)
+    element = Symbol(AtomsBase.ChemicalSpecies(AtomsBase.atomic_number(sys, i)))
+    return unique!(Symbol[AtomsBase.atom_name(sys, i), Symbol(AtomsBase.atomic_symbol(sys, i)), element])
+end
+
+# The total charge and spin multiplicity from the system's properties `:charge` (in
+# elementary charges, or a Unitful charge) and `:multiplicity`, for models that take them.
+function system_charge_spin(sys::AbstractSystem, pot::DeepPotential)
+    charge_spin_embedding(pot.model) === nothing && return nothing
+    (haskey(sys, :charge) && haskey(sys, :multiplicity)) || return nothing
+    q = sys[:charge]
+    q isa Unitful.Quantity && (q = Unitful.uconvert(Unitful.NoUnits, q / Unitful.q))
+    return (round_if_close(q), round_if_close(sys[:multiplicity]))
+end
+
+# Charges converted from atomic units are integers only up to rounding.
+round_if_close(x::Integer) = x
+round_if_close(x::Real) = isapprox(x, round(x); atol=1e-8) ? round(Int, x) : x
+
+function evaluate(sys::AbstractSystem, pot::DeepPotential; kwargs...)
+    if !haskey(kwargs, :charge_spin)
+        cs = system_charge_spin(sys, pot)
+        cs === nothing || return evaluate(structure_arrays(sys, pot)..., pot; kwargs..., charge_spin=cs)
+    end
+    return evaluate(structure_arrays(sys, pot)..., pot; kwargs...)
+end
 
 with_force_units(F) = [SVector{3}(F[:, i]) * u"eV/Å" for i in axes(F, 2)]
 
 AtomsCalculators.energy_unit(::DeepPotential) = u"eV"
 AtomsCalculators.length_unit(::DeepPotential) = u"Å"
 
-# The frame and atomic parameters and the charge and spin of a call (keywords fparam,
-# aparam and charge_spin), or the potential's.
+# The keywords of `evaluate` among those of an AtomsCalculators call, which may hold others
+# (such as Molly's); `evaluate` takes the rest from the system or the potential.
 call_params(pot::DeepPotential, kwargs) =
-    (; fparam=get(kwargs, :fparam, pot.fparam), aparam=get(kwargs, :aparam, pot.aparam),
-       charge_spin=get(kwargs, :charge_spin, pot.charge_spin))
+    NamedTuple(k => kwargs[k] for k in (:fparam, :aparam, :charge_spin) if haskey(kwargs, k))
 
 AtomsCalculators.potential_energy(sys::AbstractSystem, pot::DeepPotential; kwargs...) =
     evaluate(sys, pot; forces=false, call_params(pot, kwargs)...).energy * u"eV"
@@ -393,8 +474,8 @@ AtomsCalculators.set_parameters!(pot::DeepPotential, ps) = with_parameters(pot, 
 AtomsCalculators.set_state!(pot::DeepPotential, st) = with_parameters(pot, pot.ps, st)
 
 function with_parameters(pot::DeepPotential, ps, st)
-    return DeepPotential(pot.model, ps, st, pot.device, pot.backend, pot.skin, pot.fparam, pot.aparam,
-                         pot.charge_spin, pot.cache, StepEnergy())
+    return DeepPotential(pot.model, ps, st, pot.device, pot.backend, pot.skin, pot.species, pot.inputs, pot.cache,
+                         StepEnergy())
 end
 
 for (Property, key, method) in ((AtomsCalculators.Energy, :energy, :potential_energy),

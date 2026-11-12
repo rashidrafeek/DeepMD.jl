@@ -295,16 +295,16 @@ PrecompileTools.@setup_workload begin
             path = joinpath(mktempdir(), "toy.dp")
             write_dp(path, Dict{String, Any}("model" => toy_model_tree(rng; type_one_side, compressed)))
             pot = DeepPotential(path)
-            evaluate(pot, x, cell, types)
-            evaluate(pot, x, nothing, types; atomic=true)
-            evaluate(pot, x, cell, types; forces=false)
+            evaluate(x, cell, types, pot)
+            evaluate(x, nothing, types, pot; atomic=true)
+            evaluate(x, cell, types, pot; forces=false)
         end
         for strip in (false, true)
             path = joinpath(mktempdir(), "toy.dp")
             write_dp(path, Dict{String, Any}("model" => toy_dpa1_tree(rng; strip)))
             pot = DeepPotential(path)
-            evaluate(pot, x, cell, types)
-            evaluate(pot, x, nothing, types; atomic=true)
+            evaluate(x, cell, types, pot)
+            evaluate(x, nothing, types, pot; atomic=true)
         end
         # As deepmd-kit's pretrained DPA-3.3-1M, DPA-3.2-5M and DPA-3.1-3M, in the single
         # precision they are stored in as well.
@@ -315,19 +315,19 @@ PrecompileTools.@setup_workload begin
             parameters = charge_spin ? (; charge_spin=(0, 1)) : numb_fparam > 0 ? (; fparam=zeros(numb_fparam)) : (;)
             for precision in (Float64, Float32)
                 pot = DeepPotential(path; precision)
-                evaluate(pot, x, cell, types)
-                evaluate(pot, x, cell, types; parameters...)
+                evaluate(x, cell, types, pot)
+                evaluate(x, cell, types, pot; parameters...)
             end
         end
         path = joinpath(mktempdir(), "toy.dp")
         write_dp(path, Dict{String, Any}("model" => toy_dpa2_tree(rng)))
         for precision in (Float64, Float32)
-            evaluate(DeepPotential(path; precision), x, cell, types)
+            evaluate(x, cell, types, DeepPotential(path; precision))
         end
         for compressed in (false, true)
             path = joinpath(mktempdir(), "toy.pb")
             write(path, toy_graph_bytes(rng; compressed))
-            evaluate(DeepPotential(path), x, cell, types)
+            evaluate(x, cell, types, DeepPotential(path))
         end
     end
 end

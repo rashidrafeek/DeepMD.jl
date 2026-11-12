@@ -30,13 +30,13 @@ const GPU_MODELS = [SUPPORTED_MODELS; PARAMETER_MODELS; CHARGE_SPIN_MODELS]
             (; x, cell, types) = fixture_config(config)
             ref = fixture_reference(name, config)
             kw = call_parameters(name, ref)
-            r = evaluate(pot, x, cell, types; atomic=true, kw...)
+            r = evaluate(x, cell, types, pot; atomic=true, kw...)
             @test r.energy ≈ ref.energy atol = 1e-9
             @test r.forces ≈ ref.forces atol = 1e-9
             @test r.virial ≈ ref.virial atol = 1e-9
             @test r.atom_energy ≈ ref.atom_energy atol = 1e-9
             @test r.atom_virial ≈ ref.atom_virial atol = 1e-9
-            @test evaluate(pot, x, cell, types; forces=false, kw...).energy ≈ ref.energy atol = 1e-9
+            @test evaluate(x, cell, types, pot; forces=false, kw...).energy ≈ ref.energy atol = 1e-9
         end
     end
 
@@ -47,7 +47,7 @@ const GPU_MODELS = [SUPPORTED_MODELS; PARAMETER_MODELS; CHARGE_SPIN_MODELS]
         @testset "$config" for config in tf_configs()
             (; x, cell, types) = tf_config(config)
             ref = tf_reference(name, config)
-            r = evaluate(pot, x, cell, types; atomic=true, ref.fparam, ref.aparam)
+            r = evaluate(x, cell, types, pot; atomic=true, ref.fparam, ref.aparam)
             @test r.energy ≈ ref.energy atol = 10tol
             @test r.forces ≈ ref.forces atol = 10tol
             @test r.virial ≈ ref.virial atol = 10tol
@@ -64,7 +64,7 @@ const GPU_MODELS = [SUPPORTED_MODELS; PARAMETER_MODELS; CHARGE_SPIN_MODELS]
         @testset "$config" for config in fixture_configs()
             (; x, cell, types) = fixture_config(config)
             ref = fixture_reference(name, config)
-            r = evaluate(pot, x, cell, types; call_parameters(name, ref)...)
+            r = evaluate(x, cell, types, pot; call_parameters(name, ref)...)
             @test r.energy isa Float32
             @test r.energy ≈ ref.energy atol = tol * max(1, abs(ref.energy))
             @test maxdiff(r.forces, ref.forces) <= tol * max(1, maximum(abs, ref.forces; init=0))

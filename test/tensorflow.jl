@@ -35,7 +35,7 @@ using ADTypes: AutoForwardDiff
     @testset "$config" for config in tf_configs()
         (; x, cell, types) = tf_config(config)
         ref = tf_reference(name, config)
-        r = evaluate(pot, x, cell, types; atomic=true, ref.fparam, ref.aparam)
+        r = evaluate(x, cell, types, pot; atomic=true, ref.fparam, ref.aparam)
         @test r.energy ≈ ref.energy atol = tol
         @test r.forces ≈ ref.forces atol = tol
         @test r.virial ≈ ref.virial atol = tol
@@ -47,7 +47,7 @@ using ADTypes: AutoForwardDiff
         else
             @test r.atom_virial ≈ ref.atom_virial atol = tol
         end
-        @test evaluate(pot, x, cell, types; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
+        @test evaluate(x, cell, types, pot; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
     end
 end
 
@@ -90,13 +90,13 @@ end
     for name in ("se_e2_a_tf", "se_e2_a_tf_compressed", "se_e2_a_tf_adjusted_sel")
         path = write_dp(joinpath(mktempdir(), "$name.dp"), read_pb(tf_model_path(name)))
         converted = DeepPotential(path)
-        @test evaluate(converted, x, cell, types).forces ≈ tf_reference(name, "lj_frame").forces atol = 1e-10
+        @test evaluate(x, cell, types, converted).forces ≈ tf_reference(name, "lj_frame").forces atol = 1e-10
         # As a .dp file, the model selects neighbors as deepmd-kit's other backends do.
         @test !only(DeepMDMolly.neighbor_specs(converted.model)).per_type
     end
     # Compression changes the model only by the tables' interpolation error.
-    plain = evaluate(DeepPotential(tf_model_path("se_e2_a_tf")), x, cell, types)
-    compressed = evaluate(DeepPotential(tf_model_path("se_e2_a_tf_compressed")), x, cell, types)
+    plain = evaluate(x, cell, types, DeepPotential(tf_model_path("se_e2_a_tf")))
+    compressed = evaluate(x, cell, types, DeepPotential(tf_model_path("se_e2_a_tf_compressed")))
     @test compressed.energy ≈ plain.energy rtol = 1e-6
     @test compressed.forces ≈ plain.forces rtol = 1e-3
     @test_throws ArgumentError read_pb(model_path("se_e2_a"))   # an HDF5 file, not a graph
@@ -119,11 +119,11 @@ end
     pot = DeepPotential(model, ps, st; skin=0.0)
     (; x, cell, types) = tf_config("lj_frame")
     n = size(x, 2)
-    r = evaluate(pot, x, cell, types)
+    r = evaluate(x, cell, types, pot)
     for t in 1:2
         i = findfirst(==(t), types)
         p = [i; setdiff(randperm(Xoshiro(3), n), i)]
-        rp = evaluate(pot, x[:, p], cell, types[p])
+        rp = evaluate(x[:, p], cell, types[p], pot)
         @test rp.energy ≈ r.energy rtol = 1e-12
         @test rp.forces ≈ r.forces[:, p] atol = 1e-10
     end
@@ -147,7 +147,7 @@ end
         config in ("close_pair", "small_triclinic")
         pot = DeepPotential(tf_model_path(name); skin=0.0)
         (; x, cell, types) = tf_config(config)
-        r = evaluate(pot, x, cell, types)
+        r = evaluate(x, cell, types, pot)
         h = 1e-6
         # The close pair is atoms 1 and 2.
         for i in (config == "close_pair" ? (1:4) : axes(x, 2)), a in 1:3
@@ -161,13 +161,13 @@ end
     # The generic code paths, under Zygote and ForwardDiff.
     (; x, cell, types) = tf_config("small_triclinic")
     path = tf_model_path("se_e2_a_tf_compressed")
-    r = evaluate(DeepPotential(path), x, cell, types)
+    r = evaluate(x, cell, types, DeepPotential(path))
     for backend in (AutoZygote(), AutoForwardDiff())
-        rb = evaluate(DeepPotential(path; backend), x, cell, types)
+        rb = evaluate(x, cell, types, DeepPotential(path; backend))
         @test rb.energy ≈ r.energy rtol = 1e-12
         @test rb.forces ≈ r.forces atol = 1e-10
     end
-    r32 = evaluate(DeepPotential(path; precision=Float32), x, cell, types)
+    r32 = evaluate(x, cell, types, DeepPotential(path; precision=Float32))
     @test r32.energy isa Float32
     @test r32.energy ≈ r.energy rtol = 1e-5
     @test r32.forces ≈ r.forces rtol = 1e-3
@@ -180,8 +180,8 @@ end
                                                           "se_e2_a_tf_fparam", "se_e2_a_tf_zbl")
     (; x, cell, types) = tf_config("close_pair")
     ref = tf_reference(name, "close_pair")
-    r = evaluate(DeepPotential(tf_model_path(name)), x, cell, types; ref.fparam, ref.aparam)
-    rz = evaluate(DeepPotential(tf_model_path(name); backend=AutoZygote()), x, cell, types; ref.fparam, ref.aparam)
+    r = evaluate(x, cell, types, DeepPotential(tf_model_path(name)); ref.fparam, ref.aparam)
+    rz = evaluate(x, cell, types, DeepPotential(tf_model_path(name); backend=AutoZygote()); ref.fparam, ref.aparam)
     @test rz.energy ≈ r.energy rtol = 1e-12
     @test rz.forces ≈ r.forces atol = 1e-10
     @test rz.virial ≈ r.virial atol = 1e-10

@@ -1,11 +1,11 @@
 # Forces and virials as derivatives of the energy, and the symmetries of the model.
 
-energy_at(pot, x, cell, types) = evaluate(pot, x, cell, types; forces=false).energy
+energy_at(pot, x, cell, types) = evaluate(x, cell, types, pot; forces=false).energy
 
 @testset "derivatives: $name" for name in SUPPORTED_MODELS
     pot = DeepPotential(model_path(name); skin=0.0)
     (; x, cell, types) = fixture_config("triclinic")
-    r = evaluate(pot, x, cell, types)
+    r = evaluate(x, cell, types, pot)
     h = 1e-5
     for (a, i) in ((1, 1), (2, 7), (3, 19))
         xp, xm = copy(x), copy(x)
@@ -44,8 +44,8 @@ const AD_BACKEND_MODELS = EXTENDED ? [setdiff(SUPPORTED_MODELS, MESSAGE_PASSING_
 @testset "AD backends agree with the built-in derivatives" begin
     (; x, cell, types) = fixture_config("triclinic")
     for name in AD_BACKEND_MODELS
-        r = evaluate(DeepPotential(model_path(name)), x, cell, types; atomic=true)
-        rz = evaluate(DeepPotential(model_path(name); backend=AutoZygote()), x, cell, types; atomic=true)
+        r = evaluate(x, cell, types, DeepPotential(model_path(name)); atomic=true)
+        rz = evaluate(x, cell, types, DeepPotential(model_path(name); backend=AutoZygote()); atomic=true)
         @test rz.energy ≈ r.energy rtol = 1e-12
         @test rz.forces ≈ r.forces atol = 1e-12
         @test rz.virial ≈ r.virial atol = 1e-12
@@ -66,10 +66,10 @@ end
     model, ps, st = DeepMDMolly.build_model(tree, Float64)
     (; x, cell, types) = fixture_config("triclinic")
     @test 3 in types
-    r = evaluate(DeepPotential(model, ps, st), x, cell, types; atomic=true)
-    @test evaluate(DeepPotential(model, ps, st), x, cell, types; forces=false).energy ≈ r.energy rtol = 1e-12
+    r = evaluate(x, cell, types, DeepPotential(model, ps, st); atomic=true)
+    @test evaluate(x, cell, types, DeepPotential(model, ps, st); forces=false).energy ≈ r.energy rtol = 1e-12
     @test sum(r.atom_energy) ≈ r.energy rtol = 1e-12
-    rz = evaluate(DeepPotential(model, ps, st; backend=AutoZygote()), x, cell, types)
+    rz = evaluate(x, cell, types, DeepPotential(model, ps, st; backend=AutoZygote()))
     @test rz.forces ≈ r.forces atol = 1e-12
     @test rz.virial ≈ r.virial atol = 1e-12
 end
@@ -77,34 +77,34 @@ end
 @testset "invariances" begin
     pot = DeepPotential(model_path("se_e2_a"); skin=0.0)
     (; x, cell, types) = fixture_config("triclinic")
-    r = evaluate(pot, x, cell, types; atomic=true)
+    r = evaluate(x, cell, types, pot; atomic=true)
     @test sum(r.forces; dims=2) ≈ zeros(3, 1) atol = 1e-10
     @test r.virial ≈ r.virial' atol = 1e-10
     @test dropdims(sum(r.atom_virial; dims=3); dims=3) ≈ r.virial atol = 1e-10
     # Rotation of positions and cell.
     θ = 0.7
     Q = [cos(θ) -sin(θ) 0; sin(θ) cos(θ) 0; 0 0 1] * [1 0 0; 0 cos(1.1) -sin(1.1); 0 sin(1.1) cos(1.1)]
-    rq = evaluate(pot, Q * x, Q * cell, types)
+    rq = evaluate(Q * x, Q * cell, types, pot)
     @test rq.energy ≈ r.energy rtol = 1e-12
     @test rq.forces ≈ Q * r.forces atol = 1e-10
     @test rq.virial ≈ Q * r.virial * Q' atol = 1e-10
     # Translation, and periodic images of atoms.
-    rt = evaluate(pot, x .+ [0.3, -1.7, 2.2], cell, types)
+    rt = evaluate(x .+ [0.3, -1.7, 2.2], cell, types, pot)
     @test rt.energy ≈ r.energy rtol = 1e-12
     @test rt.forces ≈ r.forces atol = 1e-10
-    ri = evaluate(pot, x .+ cell * rand(Xoshiro(4), -2:2, 3, size(x, 2)), cell, types)
+    ri = evaluate(x .+ cell * rand(Xoshiro(4), -2:2, 3, size(x, 2)), cell, types, pot)
     @test ri.energy ≈ r.energy rtol = 1e-12
     @test ri.forces ≈ r.forces atol = 1e-10
     # Permutation of atoms.
     p = randperm(Xoshiro(3), size(x, 2))
-    rp = evaluate(pot, x[:, p], cell, types[p]; atomic=true)
+    rp = evaluate(x[:, p], cell, types[p], pot; atomic=true)
     @test rp.energy ≈ r.energy rtol = 1e-12
     @test rp.forces ≈ r.forces[:, p] atol = 1e-10
     @test rp.atom_energy ≈ r.atom_energy[p] atol = 1e-12
     @test rp.atom_virial ≈ r.atom_virial[:, :, p] atol = 1e-10
     # Errors.
-    @test_throws ArgumentError evaluate(pot, x, cell, fill(4, size(x, 2)))
-    @test_throws DimensionMismatch evaluate(pot, x, cell, types[1:end-1])
+    @test_throws ArgumentError evaluate(x, cell, fill(4, size(x, 2)), pot)
+    @test_throws DimensionMismatch evaluate(x, cell, types[1:end-1], pot)
 end
 
 # Displacements are computed from Float64 positions whatever the model's precision, so a
@@ -113,9 +113,9 @@ end
 @testset "single precision far from the origin: $name" for name in ("se_e2_a", "dpa1")
     (; x, cell, types) = fixture_config("triclinic")
     pot = DeepPotential(model_path(name); precision=Float32)
-    near = evaluate(pot, x, cell, types)
+    near = evaluate(x, cell, types, pot)
     for offset in (1e3, 1e5)
-        far = evaluate(pot, x .+ offset, cell, types)
+        far = evaluate(x .+ offset, cell, types, pot)
         @test far.energy ≈ near.energy rtol = 1e-6
         @test maxdiff(far.forces, near.forces) <= 1e-6 * maximum(abs, near.forces)
     end
@@ -124,12 +124,12 @@ end
 @testset "bad inputs" begin
     pot = DeepPotential(model_path("se_e2_a"))
     (; x, cell, types) = fixture_config("triclinic")
-    @test_throws "no atoms" evaluate(pot, zeros(3, 0), cell, Int[])
-    @test_throws "finite" evaluate(pot, fill(NaN, size(x)), cell, types)
-    @test_throws "finite" evaluate(pot, x, fill(Inf, 3, 3), types)
-    @test_throws "singular" evaluate(pot, x, [1.0 0 1; 0 1 0; 0 0 0], types)
-    @test_throws DimensionMismatch evaluate(pot, x[1:2, :], cell, types)
-    @test_throws DimensionMismatch evaluate(pot, x, cell[1:2, :], types)
+    @test_throws "no atoms" evaluate(zeros(3, 0), cell, Int[], pot)
+    @test_throws "finite" evaluate(fill(NaN, size(x)), cell, types, pot)
+    @test_throws "finite" evaluate(x, fill(Inf, 3, 3), types, pot)
+    @test_throws "singular" evaluate(x, [1.0 0 1; 0 1 0; 0 0 0], types, pot)
+    @test_throws DimensionMismatch evaluate(x[1:2, :], cell, types, pot)
+    @test_throws DimensionMismatch evaluate(x, cell[1:2, :], types, pot)
     # Model files: a missing one, PyTorch and text graphs, unknown extensions, and files
     # that are not deepmd-kit's.
     dir = mktempdir()
@@ -164,19 +164,19 @@ end
     θ = 0.7
     Q = [cos(θ) -sin(θ) 0; sin(θ) cos(θ) 0; 0 0 1]
     pot = DeepPotential(model_path(name); skin=0.0)
-    r = evaluate(pot, x, cell, types; atomic=true)
-    rq = evaluate(pot, Q * x, Q * cell, types)
+    r = evaluate(x, cell, types, pot; atomic=true)
+    rq = evaluate(Q * x, Q * cell, types, pot)
     @test rq.energy ≈ r.energy rtol = 1e-12
     @test rq.forces ≈ Q * r.forces atol = 1e-10
     @test rq.virial ≈ Q * r.virial * Q' atol = 1e-10
     p = [1; 1 .+ randperm(Xoshiro(3), n - 1)]
-    rp = evaluate(pot, x[:, p], cell, types[p]; atomic=true)
+    rp = evaluate(x[:, p], cell, types[p], pot; atomic=true)
     @test rp.energy ≈ r.energy rtol = 1e-12
     @test rp.forces ≈ r.forces[:, p] atol = 1e-10
     @test rp.atom_virial ≈ r.atom_virial[:, :, p] atol = 1e-10
     xs = copy(x)
     xs[:, 2] .+= cell[:, 1] .- 2 .* cell[:, 3]
-    rs = evaluate(pot, xs, cell, types; atomic=true)
+    rs = evaluate(xs, cell, types, pot; atomic=true)
     @test rs.forces ≈ r.forces atol = 1e-10
     @test rs.atom_virial ≈ r.atom_virial atol = 1e-10
 end
@@ -188,15 +188,15 @@ end
     Q = [cos(θ) 0 sin(θ); 0 1 0; -sin(θ) 0 cos(θ)]
     for name in ("dpa1", "se_atten_v2")
         pot = DeepPotential(model_path(name); skin=0.0)
-        r = evaluate(pot, x, cell, types)
-        rq = evaluate(pot, Q * x, Q * cell, types)
+        r = evaluate(x, cell, types, pot)
+        rq = evaluate(Q * x, Q * cell, types, pot)
         @test rq.energy ≈ r.energy rtol = 1e-12
         @test rq.forces ≈ Q * r.forces atol = 1e-10
-        rt = evaluate(pot, x .+ [1.3, 0.2, -0.6], cell, types)
+        rt = evaluate(x .+ [1.3, 0.2, -0.6], cell, types, pot)
         @test rt.energy ≈ r.energy rtol = 1e-12
         # Permutations that keep the first atom first.
         p = [1; 1 .+ randperm(Xoshiro(2), n - 1)]
-        rp = evaluate(pot, x[:, p], cell, types[p])
+        rp = evaluate(x[:, p], cell, types[p], pot)
         @test rp.energy ≈ r.energy rtol = 1e-12
         @test rp.forces ≈ r.forces[:, p] atol = 1e-10
     end
@@ -207,6 +207,6 @@ end
     for (t, e) in zip(1:3, (13.538390747486105, 13.496364666642599, 13.48873854939286))
         i = findfirst(==(t), types)
         p = [i; setdiff(1:n, i)]
-        @test evaluate(pot, x[:, p], cell, types[p]; forces=false).energy ≈ e atol = 1e-10
+        @test evaluate(x[:, p], cell, types[p], pot; forces=false).energy ≈ e atol = 1e-10
     end
 end

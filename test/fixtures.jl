@@ -5,17 +5,17 @@
     @testset "$config" for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
         ref = fixture_reference(name, config)
-        r = evaluate(pot, x, cell, types; atomic=true)
+        r = evaluate(x, cell, types, pot; atomic=true)
         @test r.energy ≈ ref.energy atol = 1e-10
         @test r.forces ≈ ref.forces atol = 1e-10
         @test r.virial ≈ ref.virial atol = 1e-10
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
         @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
         # Energy-only and non-atomic paths agree with the full one.
-        e_only = evaluate(pot, x, cell, types; forces=false, atomic=true)
+        e_only = evaluate(x, cell, types, pot; forces=false, atomic=true)
         @test e_only.energy ≈ r.energy
         @test e_only.atom_energy ≈ r.atom_energy
-        plain = evaluate(pot, x, cell, types)
+        plain = evaluate(x, cell, types, pot)
         @test plain.forces == r.forces
         @test plain.virial ≈ r.virial
     end
@@ -34,7 +34,7 @@ const SINGLE_PRECISION_MODELS = ["se_e2_a", "se_e2_r", "se_e3", "dpa1", "se_e3_t
     @testset "$config" for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
         ref = fixture_reference(name, config)
-        r = evaluate(pot, x, cell, types)
+        r = evaluate(x, cell, types, pot)
         @test r.energy isa Float32
         @test r.energy ≈ ref.energy atol = tol * max(1, abs(ref.energy))
         @test maxdiff(r.forces, ref.forces) <= tol * max(1, maximum(abs, ref.forces; init=0))
@@ -50,15 +50,15 @@ end
     @testset "$config" for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
         ref = fixture_reference(name, config)
-        r = evaluate(pot, x, cell, types; atomic=true, ref.fparam, ref.aparam)
+        r = evaluate(x, cell, types, pot; atomic=true, ref.fparam, ref.aparam)
         @test r.energy ≈ ref.energy atol = 1e-10
         @test r.forces ≈ ref.forces atol = 1e-10
         @test r.virial ≈ ref.virial atol = 1e-10
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
         @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
-        @test evaluate(pot, x, cell, types; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
+        @test evaluate(x, cell, types, pot; forces=false, ref.fparam, ref.aparam).energy ≈ r.energy
         zygote === nothing && continue
-        rz = evaluate(zygote, x, cell, types; ref.fparam, ref.aparam)
+        rz = evaluate(x, cell, types, zygote; ref.fparam, ref.aparam)
         @test rz.energy ≈ r.energy rtol = 1e-12
         @test rz.forces ≈ r.forces atol = 1e-12
     end
@@ -70,13 +70,13 @@ end
         (; x, cell, types) = fixture_config(config)
         ref = fixture_reference(name, config)
         @test (ref.charge_spin === nothing) == (config == "triclinic")
-        r = evaluate(pot, x, cell, types; atomic=true, ref.charge_spin)
+        r = evaluate(x, cell, types, pot; atomic=true, ref.charge_spin)
         @test r.energy ≈ ref.energy atol = 1e-10
         @test r.forces ≈ ref.forces atol = 1e-10
         @test r.virial ≈ ref.virial atol = 1e-10
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
         @test r.atom_virial ≈ ref.atom_virial atol = 1e-10
-        @test evaluate(pot, x, cell, types; forces=false, ref.charge_spin).energy ≈ r.energy
+        @test evaluate(x, cell, types, pot; forces=false, ref.charge_spin).energy ≈ r.energy
     end
 end
 
@@ -87,12 +87,12 @@ end
     @testset "$config" for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
         ref = fixture_reference(name, config)
-        r = evaluate(pot, x, cell, types; atomic=true)
+        r = evaluate(x, cell, types, pot; atomic=true)
         @test r.energy ≈ ref.energy atol = 1e-10
         @test r.atom_energy ≈ ref.atom_energy atol = 1e-10
         config in ("triclinic", "cluster") || continue
         h = 1e-5
-        E(x) = evaluate(pot, x, cell, types; forces=false).energy
+        E(x) = evaluate(x, cell, types, pot; forces=false).energy
         for (a, i) in ((2, 3), (1, 8), (3, 12))
             xp, xm = copy(x), copy(x)
             xp[a, i] += h
@@ -108,40 +108,40 @@ end
     n = size(x, 2)
     pot = DeepPotential(model_path("se_e2_a_fparam"))
     @test size(ref.aparam) == (3, n)
-    e = evaluate(pot, x, cell, types; ref.fparam, ref.aparam).energy
+    e = evaluate(x, cell, types, pot; ref.fparam, ref.aparam).energy
     # Given to the potential, as Molly needs; aparam also flattened as deepmd-kit takes it.
-    @test evaluate(DeepPotential(model_path("se_e2_a_fparam"); ref.fparam, ref.aparam), x, cell, types).energy == e
-    @test evaluate(pot, x, cell, types; ref.fparam, aparam=vec(ref.aparam)).energy == e
-    @test evaluate(pot, x, cell, types; fparam=ref.fparam .+ 0.1, ref.aparam).energy != e
-    @test_throws "pass fparam" evaluate(pot, x, cell, types; ref.aparam)
-    @test_throws "pass aparam" evaluate(pot, x, cell, types; ref.fparam)
-    @test_throws DimensionMismatch evaluate(pot, x, cell, types; fparam=[1.0], ref.aparam)
-    @test_throws DimensionMismatch evaluate(pot, x, cell, types; ref.fparam, aparam=ref.aparam[:, 2:end])
-    @test_throws "no frame parameters" evaluate(DeepPotential(model_path("se_e2_a")), x, cell, types; fparam=[1.0])
+    @test evaluate(x, cell, types, DeepPotential(model_path("se_e2_a_fparam"); ref.fparam, ref.aparam)).energy == e
+    @test evaluate(x, cell, types, pot; ref.fparam, aparam=vec(ref.aparam)).energy == e
+    @test evaluate(x, cell, types, pot; fparam=ref.fparam .+ 0.1, ref.aparam).energy != e
+    @test_throws "pass fparam" evaluate(x, cell, types, pot; ref.aparam)
+    @test_throws "pass aparam" evaluate(x, cell, types, pot; ref.fparam)
+    @test_throws DimensionMismatch evaluate(x, cell, types, pot; fparam=[1.0], ref.aparam)
+    @test_throws DimensionMismatch evaluate(x, cell, types, pot; ref.fparam, aparam=ref.aparam[:, 2:end])
+    @test_throws "no frame parameters" evaluate(x, cell, types, DeepPotential(model_path("se_e2_a")); fparam=[1.0])
     # The default frame parameters, unless others are given.
     pot = DeepPotential(model_path("dpa1_default_fparam"))
     @test pot.model.fitting.default_fparam == [0.3, -0.2]
-    e = evaluate(pot, x, cell, types).energy
-    @test evaluate(pot, x, cell, types; fparam=[0.3, -0.2]).energy == e
-    @test evaluate(pot, x, cell, types; fparam=[0.0, 0.0]).energy != e
+    e = evaluate(x, cell, types, pot).energy
+    @test evaluate(x, cell, types, pot; fparam=[0.3, -0.2]).energy == e
+    @test evaluate(x, cell, types, pot; fparam=[0.0, 0.0]).energy != e
 end
 
 @testset "charge and spin" begin
     (; x, cell, types) = fixture_config("small_cubic")
     pot = DeepPotential(model_path("dpa3_charge_spin"))
     @test DeepMDMolly.charge_spin_embedding(pot.model).default == (0, 1)
-    e = evaluate(pot, x, cell, types).energy
-    @test evaluate(pot, x, cell, types; charge_spin=(0, 1)).energy == e
-    @test evaluate(pot, x, cell, types; charge_spin=[0.0, 1.0]).energy == e
-    e_ion = evaluate(pot, x, cell, types; charge_spin=(1, 2)).energy
+    e = evaluate(x, cell, types, pot).energy
+    @test evaluate(x, cell, types, pot; charge_spin=(0, 1)).energy == e
+    @test evaluate(x, cell, types, pot; charge_spin=[0.0, 1.0]).energy == e
+    e_ion = evaluate(x, cell, types, pot; charge_spin=(1, 2)).energy
     @test e_ion != e
     # Given to the potential, as Molly needs.
-    @test evaluate(DeepPotential(model_path("dpa3_charge_spin"); charge_spin=(1, 2)), x, cell, types).energy == e_ion
-    @test_throws "charge must be an integer in [-100, 100)" evaluate(pot, x, cell, types; charge_spin=(100, 1))
-    @test_throws "charge must be an integer" evaluate(pot, x, cell, types; charge_spin=(0.5, 1))
-    @test_throws "multiplicity must be an integer in [0, 100)" evaluate(pot, x, cell, types; charge_spin=(0, -1))
-    @test_throws DimensionMismatch evaluate(pot, x, cell, types; charge_spin=[0])
-    @test_throws "no charge and spin" evaluate(DeepPotential(model_path("dpa3")), x, cell, types; charge_spin=(0, 1))
+    @test evaluate(x, cell, types, DeepPotential(model_path("dpa3_charge_spin"); charge_spin=(1, 2))).energy == e_ion
+    @test_throws "charge must be an integer in [-100, 100)" evaluate(x, cell, types, pot; charge_spin=(100, 1))
+    @test_throws "charge must be an integer" evaluate(x, cell, types, pot; charge_spin=(0.5, 1))
+    @test_throws "multiplicity must be an integer in [0, 100)" evaluate(x, cell, types, pot; charge_spin=(0, -1))
+    @test_throws DimensionMismatch evaluate(x, cell, types, pot; charge_spin=[0])
+    @test_throws "no charge and spin" evaluate(x, cell, types, DeepPotential(model_path("dpa3")); charge_spin=(0, 1))
 end
 
 @testset "unsupported models fail cleanly" begin
@@ -173,7 +173,7 @@ end
     (; x, cell, types) = fixture_config("large_cubic")
     pot32 = DeepPotential(model_path("se_e2_a"); precision=Float32)
     ref = fixture_reference("se_e2_a", "large_cubic")
-    r32 = evaluate(pot32, x, cell, types)
+    r32 = evaluate(x, cell, types, pot32)
     @test r32.energy isa Float32
     @test r32.energy ≈ ref.energy rtol = 1e-5
     @test r32.forces ≈ ref.forces rtol = 1e-3
@@ -182,7 +182,7 @@ end
     @test size(tree["model"]["fitting"]["nets"]["networks"][1]["layers"][1]["@variables"]["w"]) == (32, 128)
     # write_dp round trip.
     path = write_dp(joinpath(mktempdir(), "copy.dp"), tree)
-    r = evaluate(DeepPotential(path), x, cell, types)
+    r = evaluate(x, cell, types, DeepPotential(path))
     @test r.energy == ref.energy || r.energy ≈ ref.energy
     @test r.forces ≈ ref.forces atol = 1e-10
     @test read_dp(path)["model"]["descriptor"]["sel"] == [16, 28, 10]

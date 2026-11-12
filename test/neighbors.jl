@@ -115,37 +115,37 @@ end
     pot = DeepPotential(model_path("se_e2_a"); skin=1.0)
     fresh = DeepPotential(model_path("se_e2_a"); skin=0.0)
     rng = Xoshiro(2)
-    evaluate(pot, x, cell, types)
-    @test pot.cache.rebuilds == 1
+    evaluate(x, cell, types, pot)
+    @test DeepMDMolly.neighbor_rebuilds(pot) == 1
     # Small moves reuse the candidates and give the same result as a fresh search.
     x2 = x .+ 0.2 .* (rand(rng, 3, size(x, 2)) .- 0.5)
-    r, r_fresh = evaluate(pot, x2, cell, types), evaluate(fresh, x2, cell, types)
-    @test pot.cache.rebuilds == 1
+    r, r_fresh = evaluate(x2, cell, types, pot), evaluate(x2, cell, types, fresh)
+    @test DeepMDMolly.neighbor_rebuilds(pot) == 1
     @test r.energy ≈ r_fresh.energy rtol = 1e-12
     @test r.forces ≈ r_fresh.forces rtol = 1e-10
     # Wrapping atoms back into the cell is not a move.
     x3 = x2 .+ cell * rand(rng, -1:1, 3, size(x, 2))
-    r3 = evaluate(pot, x3, cell, types)
-    @test pot.cache.rebuilds == 1
+    r3 = evaluate(x3, cell, types, pot)
+    @test DeepMDMolly.neighbor_rebuilds(pot) == 1
     @test r3.energy ≈ r.energy rtol = 1e-12
     @test r3.forces ≈ r.forces rtol = 1e-10
     # A move beyond skin / 2 or a new cell triggers a rebuild.
     x4 = copy(x2)
     x4[:, 1] .+= [0.6, 0, 0]
-    evaluate(pot, x4, cell, types)
-    @test pot.cache.rebuilds == 2
-    evaluate(pot, 1.01 .* x4, 1.01 .* cell, types)
-    @test pot.cache.rebuilds == 3
-    evaluate(pot, x4, nothing, types)
-    @test pot.cache.rebuilds == 4
+    evaluate(x4, cell, types, pot)
+    @test DeepMDMolly.neighbor_rebuilds(pot) == 2
+    evaluate(1.01 .* x4, 1.01 .* cell, types, pot)
+    @test DeepMDMolly.neighbor_rebuilds(pot) == 3
+    evaluate(x4, nothing, types, pot)
+    @test DeepMDMolly.neighbor_rebuilds(pot) == 4
 end
 
 # Changes to a potential's parameters or state take effect on the next call.
 @testset "no stale energies" begin
     (; x, cell, types) = fixture_config("small_cubic")
     pot = DeepPotential(model_path("se_e2_a"))
-    e = evaluate(pot, x, cell, types).energy
+    e = evaluate(x, cell, types, pot).energy
     pot.st.out_bias .+= 0.5
-    @test evaluate(pot, x, cell, types; forces=false).energy ≈ e + 0.5 * length(types)
-    @test evaluate(pot, x, cell, types; atomic=true).energy ≈ e + 0.5 * length(types)
+    @test evaluate(x, cell, types, pot; forces=false).energy ≈ e + 0.5 * length(types)
+    @test evaluate(x, cell, types, pot; atomic=true).energy ≈ e + 0.5 * length(types)
 end
