@@ -82,6 +82,25 @@ function model_pullback(m::EnergyModel, D::AbstractArray{<:CPUFloat, 3}, ctx, ps
 end
 
 """
+    model_energies(model, D, ctx, ps, st)
+
+The per-atom energies of [`model_pullback`](@ref) without its pullback, for energy-only
+evaluations of message-passing models: their layers run on all threads as for forces, but
+what the derivative needs, such as each layer's output, is not kept.
+"""
+model_energies(m, D, ctx, ps, st) = first(model_pullback(m, D, ctx, ps, st))
+
+function model_energies(m::EnergyModel, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st)
+    desc = descriptor_values(m.descriptor, D, ctx, ps.descriptor, st.descriptor)
+    e = first(fitting_pullback(m.fitting, desc, ctx, ps.fitting, st.fitting))
+    return exclude_atoms(m.atom_excluded, e .+ per_atom(st.out_bias, ctx.types), ctx.types)
+end
+
+# The descriptor of `descriptor_pullback`, which message-passing descriptors give without
+# keeping what their pullback needs.
+descriptor_values(d, D, ctx, ps, st) = first(descriptor_pullback(d, D, ctx, ps, st))
+
+"""
     message_passing(descriptor or model)
 
 Whether an atom's descriptor depends on its neighbors' own neighbors, as in DPA-2 and
@@ -144,8 +163,8 @@ function chunked_energies(m::AbstractEnergyModel, D::AbstractArray{T, 3}, ctx, p
     ones_like(n) = fill!(similar(D, T, n), one(T))
     if message_passing(m)
         # The forward pass of the derivative splits the work on threads.
+        gradient || return model_energies(m, D, ctx, ps, st), nothing
         e, back = model_pullback(m, D, ctx, ps, st)
-        gradient || return e, nothing
         return e, back(ones_like(size(D, 3)))
     end
     e = similar(D, T, size(D, 3))

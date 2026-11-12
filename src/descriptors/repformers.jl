@@ -748,12 +748,14 @@ chunk_neighbor_features(l::RepformerLayer, g1, index, atoms) =
     uses_neighbor_features(l) ? neighbor_features(g1, index[:, atoms]) : nothing
 
 """
-    repformers_pullback(b, g1, D, ctx, ps, davg, dstd) -> (g1, pullback)
+    repformers_pullback(b, g1, D, ctx, ps, davg, dstd; gradient=true) -> (g1, pullback)
 
-The repformer block and its pullback `Δ -> (Δg1, ΔD)`.
+The repformer block and its pullback `Δ -> (Δg1, ΔD)`. With `gradient = false`, only the
+output (and `nothing` for the pullback): the layers' outputs, which the pullback needs,
+are dropped as soon as the next layer has used them.
 """
 function repformers_pullback(b::DescrptBlockRepformers, g1_in::AbstractMatrix{T}, D::AbstractArray{T, 3}, ctx, ps, davg,
-                             dstd) where {T}
+                             dstd; gradient::Bool=true) where {T}
     mask, index = ctx.mask, ctx.index
     nnei, nat = size(mask)
     sw = switch_weights(D, mask, b.rcut_smth, b.rcut)
@@ -761,7 +763,7 @@ function repformers_pullback(b::DescrptBlockRepformers, g1_in::AbstractMatrix{T}
     g2, g2_back = dense_pullback(b.g2_embd, g2in, ps.g2_embd)
     g1 = activate(b.activation, g1_in)
     chunks = layer_chunks(nat, layer_values(b), D)
-    states = Any[(g1, g2, h2)]
+    states = gradient ? Any[(g1, g2, h2)] : nothing
     for (l, p) in zip(b.layers, ps.layers)
         g1n, g2n, h2n = similar(g1), similar(g2), similar(h2)
         foreach_chunk(chunks, D) do atoms
@@ -772,8 +774,9 @@ function repformers_pullback(b::DescrptBlockRepformers, g1_in::AbstractMatrix{T}
             h2n[:, :, atoms] .= e
         end
         g1, g2, h2 = g1n, g2n, h2n
-        push!(states, (g1, g2, h2))
+        gradient && push!(states, (g1, g2, h2))
     end
+    gradient || return g1, nothing
 
     function repformers_back(Δ)
         Δg1 = copyto!(similar(g1), ChainRulesCore.unthunk(Δ))

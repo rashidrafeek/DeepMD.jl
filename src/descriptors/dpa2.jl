@@ -153,7 +153,9 @@ function build_dpa2(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
 end
 
 # Hand-written derivative with respect to D for CPU and device arrays, used for forces.
-function descriptor_pullback(d::DescrptDPA2, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+# With `gradient = false`, the descriptor alone (see `descriptor_values`).
+function descriptor_pullback(d::DescrptDPA2, D::AbstractArray{T, 3}, ctx, ps, st;
+                             gradient::Bool=true) where {T <: CPUFloat}
     g1, repinit_back = chunked_pullback(d.repinit, D, ctx, with_type_embedding(ps.repinit, ps), st.repinit)
     nrep = size(g1, 1)
     if d.three_body !== nothing
@@ -170,8 +172,9 @@ function descriptor_pullback(d::DescrptDPA2, D::AbstractArray{T, 3}, ctx, ps, st
     Dr, ctxr = sub_list(D, ctx, b.nnei, b.rcut)
     g1, repformers_back = repformers_pullback(b, g1, Dr, excluded_as_padding(b, ctxr), ps.repformers,
                                               per_atom(st.repformers.davg, ctx.types),
-                                              per_atom(st.repformers.dstd, ctx.types))
+                                              per_atom(st.repformers.dstd, ctx.types); gradient)
     desc = d.concat_output_tebd ? vcat(g1, tebd) : g1
+    gradient || return desc, nothing
     function dpa2_back(Δ)
         Δg1, ΔDr = repformers_back(ChainRulesCore.unthunk(Δ)[1:d.g1_dim, :])
         shape_back === nothing || (Δg1 = shape_back(Δg1)[3])
@@ -182,3 +185,6 @@ function descriptor_pullback(d::DescrptDPA2, D::AbstractArray{T, 3}, ctx, ps, st
     end
     return desc, dpa2_back
 end
+
+descriptor_values(d::DescrptDPA2, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st) =
+    first(descriptor_pullback(d, D, ctx, ps, st; gradient=false))

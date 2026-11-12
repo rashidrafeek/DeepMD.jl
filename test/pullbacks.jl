@@ -60,6 +60,9 @@ end
         nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
         e, _ = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
         @test DeepMDMolly.atomic_energies(model, view(nb.D, :, :, :), ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
+        # Energy-only evaluations take the same forward pass without keeping its states.
+        # (Linear models weight their parts' energies with the generic code.)
+        @test DeepMDMolly.model_energies(model, nb.D, ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
     end
 end
 

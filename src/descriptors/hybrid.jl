@@ -71,6 +71,10 @@ function descriptor_pullback(d::DescrptHybrid, D::AbstractArray{T, 3}, ctx, ps, 
     return reduce(vcat, map(first, parts)), hybrid_pullback
 end
 
+descriptor_values(d::DescrptHybrid, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st) =
+    reduce(vcat, [descriptor_values(d.descriptors[k], D[:, d.slots[k], :], sub_context(ctx, d.slots[k]), ps[k], st[k])
+                  for k in eachindex(d.slots)])
+
 # The neighbor lists and each descriptor's slots in them (see DescrptHybrid).
 function hybrid_slots(subs, tensorflow::Bool)
     specs = [only(neighbor_specs(sub)) for sub in subs]

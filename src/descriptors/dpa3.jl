@@ -130,11 +130,18 @@ function build_dpa3(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
 end
 
 # Hand-written derivative with respect to D for CPU and device arrays, used for forces.
-function descriptor_pullback(d::DescrptDPA3, D::AbstractArray{T, 3}, ctx, ps, st) where {T <: CPUFloat}
+# With `gradient = false`, the descriptor alone (see `descriptor_values`).
+function descriptor_pullback(d::DescrptDPA3, D::AbstractArray{T, 3}, ctx, ps, st;
+                             gradient::Bool=true) where {T <: CPUFloat}
     tebd = initial_nodes(d, ctx, ps, T)
     b = d.repflows
     node, back = repflows_pullback(b, tebd, D, excluded_as_padding(b, ctx), ps.repflows,
-                                   per_atom(st.repflows.davg, ctx.types), per_atom(st.repflows.dstd, ctx.types))
+                                   per_atom(st.repflows.davg, ctx.types), per_atom(st.repflows.dstd, ctx.types);
+                                   gradient)
     desc = d.concat_output_tebd ? vcat(node, tebd) : node
+    gradient || return desc, nothing
     return desc, Δ -> back(ChainRulesCore.unthunk(Δ)[1:d.n_dim, :])
 end
+
+descriptor_values(d::DescrptDPA3, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st) =
+    first(descriptor_pullback(d, D, ctx, ps, st; gradient=false))

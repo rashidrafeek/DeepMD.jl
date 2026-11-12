@@ -537,13 +537,14 @@ function layer_values(b::DescrptBlockRepflows, nnei, a)
 end
 
 """
-    repflows_pullback(b, node, D, ctx, ps, davg, dstd) -> (node, pullback)
+    repflows_pullback(b, node, D, ctx, ps, davg, dstd; gradient=true) -> (node, pullback)
 
 The repflow block and its pullback `Δ -> ΔD` (the initial nodes, type
-embeddings, do not depend on D).
+embeddings, do not depend on D). With `gradient = false`, only the output (and `nothing`
+for the pullback), without keeping each layer's outputs for the pullback.
 """
 function repflows_pullback(b::DescrptBlockRepflows, node_in::AbstractMatrix{T}, D_all::AbstractArray{T, 3}, ctx, ps, davg,
-                           dstd) where {T}
+                           dstd; gradient::Bool=true) where {T}
     D, ctx, davg, dstd, nangle = trim_slots(b, D_all, ctx, davg, dstd)
     mask, index = ctx.mask, ctx.index
     nnei, nat = size(mask)
@@ -553,7 +554,7 @@ function repflows_pullback(b::DescrptBlockRepflows, node_in::AbstractMatrix{T}, 
     angle, angle_back = dense_pullback(b.angle_embd, angle_input, ps.angle_embd)
     node = activate(b.activation, node_in)
     chunks = layer_chunks(nat, layer_values(b, nnei, nangle), D)
-    states = Any[(node, edge, angle)]
+    states = gradient ? Any[(node, edge, angle)] : nothing
     layer_args(l, p, node, edge, angle, Y, atoms) =
         (l, node[:, atoms], neighbor_features(Y, index[:, atoms]), edge[:, :, atoms], h2[:, :, atoms],
          angle[:, :, :, atoms], mask[:, atoms], sw[:, atoms], a_mask[:, atoms], a_sw[:, atoms], p)
@@ -567,8 +568,9 @@ function repflows_pullback(b::DescrptBlockRepflows, node_in::AbstractMatrix{T}, 
             angles[:, :, :, atoms] .= ang
         end
         node, edge, angle = nodes, edges, angles
-        push!(states, (node, edge, angle))
+        gradient && push!(states, (node, edge, angle))
     end
+    gradient || return node, nothing
 
     function repflows_back(Δ)
         Δnode = copyto!(similar(node), ChainRulesCore.unthunk(Δ))
