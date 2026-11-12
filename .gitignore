@@ -7,3 +7,4 @@ __pycache__/
 /test/fixtures/lj/data/
 /dev/compare_deepmdjl/Manifest.toml
 /dev/benchmarks/water/work/
+/docs/build/

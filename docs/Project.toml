@@ -1,0 +1,14 @@
+[deps]
+AtomsBase = "a963bdd2-2df7-4f54-a1ee-49d51e6be12a"
+AtomsCalculators = "a3e0e189-c65a-42c1-833c-339540406eb1"
+DeepMDMolly = "76a78173-aff9-4019-bba4-38796a3ff398"
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+Molly = "aa0f7f06-fcc0-5ec4-a7f3-a573f33f9c4c"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+
+[sources]
+DeepMDMolly = {path = ".."}
+
+[compat]
+Documenter = "1"
