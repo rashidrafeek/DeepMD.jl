@@ -33,8 +33,15 @@ on_device_of(like, x) = x
 ChainRulesCore.@non_differentiable on_device_of(::Any, ::Any)
 
 # Whether `x` holds plain numbers on a device rather than in CPU memory. (Dual numbers and
-# traced arrays are not on a device in this sense.)
-on_device(x::AbstractArray) = !(x isa Array) && eltype(x) <: CPUFloat
+# traced arrays are not on a device in this sense, nor are views and other wrappers of CPU
+# arrays.)
+on_device(x::AbstractArray) = !(storage(x) isa Array) && eltype(x) <: CPUFloat
+
+# The array that holds the data of `x`, below any views, reshapes and other wrappers.
+function storage(x::AbstractArray)
+    p = parent(x)
+    return p === x ? x : storage(p)
+end
 ChainRulesCore.@non_differentiable on_device(::Any)
 
 """

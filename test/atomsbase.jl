@@ -51,6 +51,7 @@ end
     r = AtomsCalculators.calculate(AtomsCalculators.Energy(), sys, pot, ps, shifted)
     @test r.energy ≈ e + 0.5u"eV" * length(sys)
     @test r.state === shifted
+    @test AtomsCalculators.calculate(AtomsCalculators.Energy(), sys, pot).state === pot.st
     @test AtomsCalculators.calculate(AtomsCalculators.Energy(), sys, pot, nothing, shifted).energy ≈ r.energy
     both = AtomsCalculators.calculate((AtomsCalculators.Energy(), AtomsCalculators.Forces()), sys, pot, ps, shifted)
     @test both.energy ≈ r.energy
@@ -67,6 +68,11 @@ end
     slab = FlexibleSystem([Atom(:O, [0.0, 0, 0]u"Å"), Atom(:H, [1.0, 0, 0]u"Å")];
                           cell_vectors=box, periodicity=(true, true, false))
     @test_throws ArgumentError AtomsCalculators.potential_energy(slab, pot)
+    # A backend whose package is not loaded is rejected when the potential is built.
+    @test_throws "using Enzyme" DeepPotential(model_path("se_e2_a"); backend=AutoEnzyme())
+    # Views of CPU arrays are not device arrays.
+    @test !DeepMDMolly.on_device(view(zeros(3, 4, 5), :, 1:2, :))
+    @test !DeepMDMolly.on_device(reshape(view(zeros(3, 4), :, 1:2), 2, 3))
     # The potential is the last argument.
     (; x, cell, types) = fixture_config("cluster")
     @test_throws "last argument" evaluate(pot, x, cell, types)

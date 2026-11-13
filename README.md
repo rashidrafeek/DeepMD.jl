@@ -241,8 +241,8 @@ the compressed model at every size; for 192 atoms with the plain model it is 1.5
 times slower. See [dev/benchmarks/water](dev/benchmarks/water/README.md) for the full
 comparison; `run.py` there repeats it from scratch and records the results.
 
-A DifferentiationInterface backend can be used instead, e.g. `backend=AutoZygote()`. Two
-known issues:
+A DifferentiationInterface backend can be used instead, e.g. `backend=AutoZygote()` after
+`using Zygote`. Two known issues:
 - On Julia 1.13, Zygote fails on this package's code once Molly is loaded (the trigger is
   Distributions, a Molly dependency). Keep the default backend with Molly.
 - Enzyme needs runtime activity:

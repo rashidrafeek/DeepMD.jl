@@ -253,7 +253,7 @@ model_energies(m::LinearModel, D::AbstractArray{<:CPUFloat, 3}, ctx, ps, st) =
     linear_energies(model_energies, m, D, ctx, ps, st)
 
 # The weighted sum of the models' energies, each from `energies(model, D, ctx, ps, st)`.
-# The models get copies of their slots: a view would count as a device array (on_device).
+# The models get copies of their slots, as the fast CPU kernels take only `Array`s.
 function linear_energies(energies, m::LinearModel, D, ctx, ps, st)
     es = [energies(m.models[k], D[:, m.slots[k], :], sub_context(ctx; slots=m.slots[k]), ps[k], st.models[k])
           for k in eachindex(m.slots)]

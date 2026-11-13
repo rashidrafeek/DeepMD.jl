@@ -94,6 +94,7 @@ function DeepPotential(model::AbstractEnergyModel, ps, st; device=nothing, backe
                        species=nothing, fparam=nothing, aparam=nothing, charge_spin=nothing)
     T = float_type(model, ps)
     skin >= 0 || throw(ArgumentError("skin must be nonnegative"))
+    check_backend(backend)
     names = Dict{Symbol, String}(Symbol(k) => String(v) for (k, v) in something(species, ()))
     for (k, v) in names
         v in model.type_map || throw(ArgumentError("species maps $k to \"$v\", which is not in the type map"))
@@ -104,6 +105,14 @@ end
 
 DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
     DeepPotential(load_model(path; precision)...; kwargs...)
+
+# A DifferentiationInterface backend works once its package is loaded.
+check_backend(::Nothing) = nothing
+function check_backend(backend)
+    DI.check_available(backend) && return nothing
+    name = replace(string(nameof(typeof(backend))), r"^Auto" => "")
+    throw(ArgumentError("backend $(nameof(typeof(backend))) needs its package loaded: run `using $name` first"))
+end
 
 """
     type_map(pot)
@@ -460,8 +469,9 @@ end
 AtomsCalculators.get_parameters(pot::DeepPotential) = pot.ps
 AtomsCalculators.get_state(pot::DeepPotential) = pot.st
 
-# Non-mutating: a potential with the new parameters or state, sharing the neighbor
-# candidates (which depend only on the structure) but not the energy cached for Molly.
+# Despite the names (AtomsCalculators'), these do not change `pot`: they return a potential
+# with the new parameters or state, sharing the neighbor candidates (which depend only on
+# the structure) but not the energy cached for Molly.
 AtomsCalculators.set_parameters!(pot::DeepPotential, ps) = with_parameters(pot, ps, pot.st)
 AtomsCalculators.set_state!(pot::DeepPotential, st) = with_parameters(pot, pot.ps, st)
 
@@ -476,6 +486,6 @@ for (Property, key, method) in ((AtomsCalculators.Energy, :energy, :potential_en
     @eval function AtomsCalculators.calculate(::$Property, sys::AbstractSystem, pot::DeepPotential,
                                               ps=nothing, st=nothing; kwargs...)
         p = ps === nothing && st === nothing ? pot : with_parameters(pot, something(ps, pot.ps), something(st, pot.st))
-        return (; $key=AtomsCalculators.$method(sys, p; kwargs...), state=st)
+        return (; $key=AtomsCalculators.$method(sys, p; kwargs...), state=p.st)
     end
 end
