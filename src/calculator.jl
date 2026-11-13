@@ -41,9 +41,10 @@ end
                   fparam=nothing, aparam=nothing, charge_spin=nothing)
 
 A deepmd-kit energy model evaluated natively in Julia. `path` is a `.dp` model file or a
-TensorFlow frozen model (`.pb`, compressed or not); convert PyTorch models with
-`dp convert-backend`. Implements the AtomsCalculators interface, and
-works as a general interaction in Molly through the package extension.
+TensorFlow frozen model (`.pb`, compressed or not), or instead a model tree such as
+[`compress`](@ref) returns; convert PyTorch models with `dp convert-backend`. Implements
+the AtomsCalculators interface, and works as a general interaction in Molly through the
+package extension.
 
 - `device`: where the model runs, given as a function that moves a CPU array to the
   device with its element type, such as `CuArray` after `using CUDA`; `nothing` for the
@@ -103,8 +104,9 @@ function DeepPotential(model::AbstractEnergyModel, ps, st; device=nothing, backe
                          ModelInputs(fparam, aparam, charge_spin), NeighborCache(), StepEnergy())
 end
 
-DeepPotential(path::AbstractString; precision::Type{<:AbstractFloat}=Float64, kwargs...) =
-    DeepPotential(load_model(path; precision)...; kwargs...)
+DeepPotential(path_or_tree::Union{AbstractString, AbstractDict}; precision::Type{<:AbstractFloat}=Float64,
+              kwargs...) =
+    DeepPotential(load_model(path_or_tree; precision)...; kwargs...)
 
 # A DifferentiationInterface backend works once its package is loaded.
 check_backend(::Nothing) = nothing

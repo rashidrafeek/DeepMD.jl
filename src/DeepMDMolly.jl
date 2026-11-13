@@ -27,7 +27,7 @@ import PrecompileTools
 import Preferences
 using NNlib: batched_mul, batched_transpose
 
-export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp
+export DeepPotential, load_model, evaluate, read_dp, read_pb, write_dp, compress
 # Public but not exported: their names are common in other packages.
 @static if VERSION >= v"1.11.0-DEV.469"
     eval(Meta.parse("public type_map, cutoff, neighbor_rebuilds"))
@@ -53,6 +53,7 @@ include("descriptors/dpa3.jl")
 include("descriptors/hybrid.jl")
 include("fitting/energy.jl")
 include("model.jl")
+include("compress.jl")
 include("linear.jl")
 include("forces.jl")
 include("calculator.jl")

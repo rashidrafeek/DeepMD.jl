@@ -203,7 +203,7 @@ function build_se_e2_a(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflo
     data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))
     get(data["env_mat"], "use_exp_switch", false) &&
         throw(ArgumentError("the exponential switch function is not supported yet"))
-    nets, ps = build_collection(data["embeddings"], T)
+    nets, ps = build_collection(tabulated_collection(data["embeddings"], get(data, "compress", nothing)), T)
     expected = data["type_one_side"] ? ntypes : ntypes^2
     length(nets) == expected ||
         throw(ArgumentError("expected $expected embedding networks, found $(length(nets))"))

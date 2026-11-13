@@ -230,9 +230,11 @@ end
 
 """
     load_model(path; precision=Float64) -> (model, ps, st)
+    load_model(tree; precision=Float64) -> (model, ps, st)
 
 Load a deepmd-kit energy model from a `.dp` file or a TensorFlow frozen model (`.pb`,
 see [`read_pb`](@ref)). Convert PyTorch models with `dp convert-backend model.pth model.dp`.
+A model tree (from [`read_dp`](@ref), or [`compress`](@ref)) is loaded as from a `.dp` file.
 Returns the model as a Lux layer ([`EnergyModel`](@ref), or for DP+ZBL and other
 combinations a [`LinearModel`](@ref)) with its parameters and state, converted to
 `precision`.
@@ -254,6 +256,11 @@ function load_model(path::AbstractString; precision::Type{T}=Float64) where {T <
     tree = tensorflow ? read_pb(path) : read_dp(path)
     haskey(tree, "model") || throw(ArgumentError("$path has no model"))
     return build_model(tree["model"], T; tensorflow)
+end
+
+function load_model(tree::AbstractDict; precision::Type{T}=Float64) where {T <: AbstractFloat}
+    haskey(tree, "model") || throw(ArgumentError("the tree has no model"))
+    return build_model(tree["model"], T)
 end
 
 # `tensorflow`: the tree comes from a TensorFlow graph (read_pb), whose model deepmd-kit

@@ -13,6 +13,7 @@ include("helpers.jl")
     include("pullbacks.jl")
     include("atomsbase.jl")
     include("tensorflow.jl")
+    include("compressed.jl")
     include("threads.jl")
     # Last: loading Molly (through Distributions) breaks Zygote on this package's code,
     # which the tests above use.

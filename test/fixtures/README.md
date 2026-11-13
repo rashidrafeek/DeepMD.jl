@@ -14,6 +14,13 @@ Running the tests needs no Python. No upstream model data is included.
   frozen models, se_e2_a plain and compressed, and se_atten, with deepmd-kit's `.dp`
   conversions of two of them (`models/se_e2_a_tf.dp`, `models/se_e2_a_tf_one_side.dp`).
   See [TensorFlow models](#tensorflow-models).
+- `models/*_cmp.dp` and `compressed_reference.h5`: models that deepmd-kit can compress
+  (`se_e2_a`, `se_e2_r`, DPA-1 and `se_atten_v2` without residual time steps, DPA-2 in
+  strip mode), with the outputs of deepmd-kit's PyTorch backend compressing them (`dp --pt
+  compress`, step 0.25 from 1 Å) on the structures of `references.h5`, and the files its
+  NumPy backend writes when it compresses them (`models/*_cmp_dp_compressed.dp`; it cannot
+  compress DPA-2). `compressed/generate.py` regenerates them, with a Python whose
+  deepmd-kit has its PyTorch custom operators.
 - `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary` and the
   TensorFlow conversions) and `references.h5`. It needs a Python with deepmd-kit >= 3.2
   and PyTorch:

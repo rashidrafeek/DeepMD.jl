@@ -60,10 +60,14 @@ DeepMDMolly has no CUDA dependency of its own; only CUDA.jl has been tested.
 
 ## Compressed models
 
-A model compressed with deepmd-kit's `dp compress` (TensorFlow backend) replaces the
-embedding networks by tables, and is several times faster to evaluate than the original,
-with nearly the same results. Load the compressed `.pb` file directly; see
-[Model files](@ref).
+A model compressed with deepmd-kit's `dp compress` replaces the embedding networks by
+tables, and is faster to evaluate than the original, with nearly the same results. Load
+compressed `.pb` and `.dp` files directly, or compress a model with [`compress`](@ref);
+see [Compressing models](@ref). For models with the sizes of deepmd-kit's water examples
+(random weights, 6 threads), compression made a DPA-1 model without attention layers
+(`se_atten_v2`, embedding 25-50-100, sel 120) 4.3 times faster for 192 atoms and 1.7
+times for 1536, and a DPA-2 model, whose repformer layers take most of the time, 15 %
+faster.
 
 ## Timings
 

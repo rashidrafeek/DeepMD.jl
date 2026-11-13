@@ -96,8 +96,6 @@ function build_dpa2(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     tensorflow && throw(ArgumentError("TensorFlow DPA-2 models are not supported"))
     get(data, "use_econf_tebd", false) &&
         throw(ArgumentError("type embeddings from electronic configurations (use_econf_tebd) are not supported yet"))
-    get(get(data, "repinit_variable", Dict()), "compress", nothing) === nothing ||
-        throw(ArgumentError("compressed DPA-2 models are not supported yet"))
     data["@version"] < 3 && throw(ArgumentError("DPA-2 models before version 3 are not supported"))
     ri, rf = data["repinit_args"], data["repformer_args"]
     for (key, block) in (("repinit_variable", ri), ("repformers_variable", rf))
@@ -121,7 +119,7 @@ function build_dpa2(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
 
     vars = data["repinit_variable"]
     nnei = Int(ri["nsel"])
-    net, net_ps = single_network(vars["embeddings"], T)
+    net, net_ps = single_network(tabulated_collection(vars["embeddings"], get(vars, "compress", nothing)), T)
     strip, strip_ps = strip_network(vars)
     repinit = DescrptDPA1(Float64(ri["rcut"]), Float64(ri["rcut_smth"]), nnei, nnei, Int(ri["axis_neuron"]),
                           Int(ntypes), mode == "concat", Bool(ri["type_one_side"]), smooth, false, protection,

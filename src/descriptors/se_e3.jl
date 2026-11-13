@@ -118,6 +118,9 @@ function build_se_e3(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow:
     get(data, "spin", nothing) === nothing || throw(ArgumentError("spin models are not supported"))
     get(get(data, "env_mat", Dict()), "use_exp_switch", false) &&
         throw(ArgumentError("the exponential switch function is not supported yet"))
+    # TensorFlow's compressed se_e3 is supported (read_pb puts the tables in the collection).
+    get(data, "compress", nothing) === nothing ||
+        throw(ArgumentError("compressed se_e3 models in .dp files are not supported yet"))
     collection = data["embeddings"]
     (collection["ndim"] == 2 && length(collection["networks"]) == ntypes^2) ||
         throw(ArgumentError("expected $(ntypes^2) embedding networks indexed by two types"))

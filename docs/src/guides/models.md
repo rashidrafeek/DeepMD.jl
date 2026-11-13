@@ -20,7 +20,7 @@ A DeePMD energy model has:
 
 | File | Made by | Loads in DeepMDMolly |
 |:-----|:--------|:---------------------|
-| `.dp` | `dp convert-backend` (deepmd-kit ≥ 3) | directly |
+| `.dp` | `dp convert-backend` (deepmd-kit ≥ 3), and `dp --dp compress` | directly, compressed or not |
 | `.pb` | `dp freeze`, and `dp compress` (TensorFlow backend) | directly, compressed or not |
 | `.pth` | `dp --pt freeze` (PyTorch backend) | after converting to `.dp` |
 
@@ -73,7 +73,11 @@ feature fails to load with an error that names it.
 | `dpa3` | DPA-3: repflow layers that update atom, pair and angle features | ✓ | — |
 | `hybrid` | a combination of the above | ✓ | of `se_e2_a`, `se_e2_r` and `se_e3` |
 
-DPA-1, DPA-2 and DPA-3 models are not supported in compressed form. From TensorFlow,
+Compressed `.dp` files, made by deepmd-kit's `dp --dp compress`, load directly for
+`se_e2_a`, `se_e2_r`, DPA-1 and `se_atten_v2`. deepmd-kit cannot write other compressed
+models as `.dp` files (its PyTorch backend keeps DPA-2's tables inside the `.pth` file),
+so compress those, DPA-2 among them, with DeepMDMolly instead: see
+[Compressing models](@ref). `se_e3_tebd` and DPA-3 cannot be compressed. From TensorFlow,
 `se_atten` is supported in its default `concat` mode, without `smooth_type_embedding`,
 `attn_mask` or `exclude_types`. DPA-3 models may use dynamic neighbor selection
 (`use_dynamic_sel`), sequential updates, the exponential switch function, and an
@@ -168,6 +172,30 @@ tree["model"]["descriptor"]["type"]
 ```
 
 The training input of a TensorFlow model is under `tree["model_def_script"]`.
+
+## Compressing models
+
+deepmd-kit's model compression replaces each embedding network that takes one number (the
+neighbor's scaled inverse distance) by tables of polynomials, which are faster to
+evaluate. [`compress`](@ref) does this to a model description, as deepmd-kit does, for
+`se_e2_a`, `se_e2_r`, DPA-1 and `se_atten_v2` in strip mode, and DPA-2 (its repinit
+block, in strip mode):
+
+```julia
+tree = compress(read_dp("model.dp"); min_nbor_dist=0.9)
+pot = DeepPotential(tree)
+write_dp("compressed.dp", tree)    # deepmd-kit's NumPy backend can read it too
+```
+
+The tables cover neighbors from `min_nbor_dist`, the closest distance between two atoms in
+the training data, out to the cutoff; closer neighbors use coarser tables, and beyond those
+the outputs continue linearly. deepmd-kit records the distance in models it trained
+(PyTorch models converted with `dp convert-backend` keep it), and `compress` uses that
+when `min_nbor_dist` is not given; otherwise compute it from the training data.
+Compressed models agree with deepmd-kit's compressed models and differ from the original
+by the tables' error, typically 1e-7 eV per atom or less. DPA-1 and `se_atten_v2` models
+with attention layers are not changed (deepmd-kit only precomputes their type
+embeddings).
 
 ## Converting a `.pb` model to `.dp`
 

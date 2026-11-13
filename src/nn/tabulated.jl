@@ -253,3 +253,28 @@ end
 function net_with_pullback(net::TabulatedNet, x::AbstractMatrix{<:CPUFloat}, ps)
     return tabulate(net, x), Δy -> (tabulate_pullback(net, x, Δy), ChainRulesCore.NoTangent())
 end
+
+# deepmd-kit's NumPy backend (`dp --dp compress`) keeps the networks and adds the tables
+# under the descriptor's "compress" key: `compress_data[k]` (nintervals × 6 out, empty for
+# networks left out) and `compress_info[k]` = [lower, upper, xmax, stride0, stride1,
+# check frequency], in the networks' order. DPA-1 and DPA-2 also store the strip network's
+# output for every type pair, which is what the network gives, and have no tables at all
+# when the geometric part was not compressed (`geo_compress`, false with attention layers).
+# The collection with the tables in place of the networks they replace.
+function tabulated_collection(collection::AbstractDict, compress)
+    compress === nothing && return collection
+    get(compress, "geo_compress", true) || return collection
+    vars = compress["@variables"]
+    tables, info = vars["compress_data"], vars["compress_info"]
+    networks = collection["networks"]
+    length(tables) == length(info) == length(networks) ||
+        throw(ArgumentError("the model has $(length(networks)) embedding networks but $(length(tables)) tables"))
+    tabulated = map(networks, tables, info) do net, table, i
+        isempty(table) && return net
+        length(i) >= 5 || throw(ArgumentError("a table's range has $(length(i)) values, not 6"))
+        Dict{String, Any}("@class" => "TabulatedEmbedding", "lower" => Float64(i[1]), "upper" => Float64(i[2]),
+                          "xmax" => Float64(i[3]), "stride0" => Float64(i[4]), "stride1" => Float64(i[5]),
+                          "@variables" => Dict{String, Any}("coefficients" => table))
+    end
+    return merge(collection, Dict{String, Any}("networks" => Any[tabulated...]))
+end

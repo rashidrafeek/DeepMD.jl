@@ -82,6 +82,7 @@ Modules = [Base.get_extension(DeepMDMolly, :DeepMDMollyMollyExt)]
 read_dp
 write_dp
 read_pb
+compress
 ```
 
 ## Index

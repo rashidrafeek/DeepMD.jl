@@ -30,7 +30,7 @@ from Julia. It does not train models.
 
 - Reads deepmd-kit's backend-neutral `.dp` files and TensorFlow frozen models (`.pb`),
   including compressed ones. PyTorch models (`.pth`) can be converted to `.dp` with
-  deepmd-kit. See [Model files](@ref).
+  deepmd-kit. Compresses models itself, DPA-2 included. See [Model files](@ref).
 - Supports the descriptors `se_e2_a`, `se_e2_r`, `se_e3`, `se_e3_tebd`, DPA-1 (`dpa1`,
   `se_atten`, `se_atten_v2`), the message-passing DPA-2 (`dpa2`) and DPA-3 (`dpa3`), and
   `hybrid` combinations; energy fittings with frame and atomic parameters; type

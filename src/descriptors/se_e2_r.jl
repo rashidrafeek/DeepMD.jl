@@ -113,7 +113,7 @@ function build_se_e2_r(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflo
     get(data, "spin", nothing) === nothing || throw(ArgumentError("spin models are not supported"))
     get(get(data, "env_mat", Dict()), "use_exp_switch", false) &&
         throw(ArgumentError("the exponential switch function is not supported yet"))
-    nets, ps = build_collection(data["embeddings"], T)
+    nets, ps = build_collection(tabulated_collection(data["embeddings"], get(data, "compress", nothing)), T)
     # deepmd-kit's PyTorch backend writes type_one_side = true whatever it was trained with,
     # since it only implements that; the networks show which it is.
     one_side = data["embeddings"]["ndim"] == 1

@@ -40,7 +40,8 @@ normalized environment matrix `R` and the type embeddings of the neighbor and, u
 
 - `concat` mode (DPA-1's default): one network on `[s; t_neighbor; t_center]`;
 - strip mode (se_atten_v2): `G = g(s) .* (1 .+ h)`, with `h` a second network on the type
-  embeddings, scaled by the switch function when `smooth`.
+  embeddings, scaled by the switch function when `smooth`. In compressed models (no
+  attention layers), `g` is a [`TabulatedNet`](@ref).
 
 The attention layers then update `G`, and as in se_e2_a, `T = G Rᵀ / original_nnei` gives
 the descriptor `T[1:axis_neuron, :] Tᵀ`, followed by the atom's own type embedding when
@@ -59,7 +60,7 @@ slots, except that their rows of `R` are zero.
 Parameters: `type_embedding`, `embedding`, `embedding_strip` (`nothing` in concat mode) and
 `attention` (one entry per layer). State: `davg` and `dstd` (4 × nnei × ntypes).
 """
-struct DescrptDPA1{TE <: DPNet, E <: DPNet, S <: Union{Nothing, DPNet}, A <: GatedAttention} <:
+struct DescrptDPA1{TE <: DPNet, E <: Union{DPNet, TabulatedNet}, S <: Union{Nothing, DPNet}, A <: GatedAttention} <:
        LuxCore.AbstractLuxLayer
     rcut::Float64
     rcut_smth::Float64
@@ -86,8 +87,9 @@ tebd_dim(d::DescrptDPA1) = out_dims(d.type_embedding)
 output_dim(d::DescrptDPA1) =
     out_dims(d.embedding) * d.axis_neuron + (d.concat_output_tebd ? tebd_dim(d) : 0)
 # The attention weights (nnei × nnei per atom) are usually the largest activations.
+# (A compressed model's table outputs are stored too.)
 max_width(d::DescrptDPA1) =
-    max(max_width(d.embedding), d.nnei, maximum(a -> 3 * a.hidden, d.attention; init=0))
+    max(out_dims(d.embedding), max_width(d.embedding), d.nnei, maximum(a -> 3 * a.hidden, d.attention; init=0))
 
 function LuxCore.initialparameters(rng::AbstractRNG, d::DescrptDPA1)
     attention = map(d.attention) do a
@@ -501,13 +503,11 @@ function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     get(data, "use_econf_tebd", false) &&
         throw(ArgumentError("type embeddings from electronic configurations (use_econf_tebd) are not supported yet"))
     get(data, "lmax", 1) == 1 || throw(ArgumentError("DPA-1 with lmax > 1 is not supported yet"))
-    get(data, "compress", nothing) === nothing ||
-        throw(ArgumentError("compressed $kind models are not supported yet"))
     mode = get(data, "tebd_input_mode", kind == "se_atten_v2" ? "strip" : "concat")
     mode in ("concat", "strip") || throw(ArgumentError("unknown tebd_input_mode \"$mode\""))
     tf && mode == "strip" && throw(ArgumentError("TensorFlow $kind models in strip mode are not supported yet"))
     tebd_net, tebd_ps = build_net(data["type_embedding"]["embedding"], T)
-    net, net_ps = single_network(data["embeddings"], T)
+    net, net_ps = single_network(tabulated_collection(data["embeddings"], get(data, "compress", nothing)), T)
     strip, strip_ps = mode == "strip" ? single_network(data["embeddings_strip"], T) : (nothing, nothing)
     built = [build_attention_layer(l, T; norm_floor=tf ? 1e-12 : 0.0)
              for l in data["attention_layers"]["attention_layers"]]

@@ -12,13 +12,15 @@ is needed at run time. For the Python-backed wrapper, see
 
 - descriptors `se_e2_a` (with `type_one_side` either way, compressed or not), `se_e2_r`
   and `se_e3` (also compressed, from TensorFlow), `se_e3_tebd`, DPA-1 (`dpa1`, also
-  called `se_atten`) and `se_atten_v2`, not compressed, and `hybrid` combinations of
+  called `se_atten`) and `se_atten_v2`, also compressed, and `hybrid` combinations of
   them. From TensorFlow graphs, `se_atten` in its default `concat` mode without
   `smooth_type_embedding`;
 - the message-passing descriptors DPA-2 (`dpa2`, with or without its three-body block)
   and DPA-3 (`dpa3`, including dynamic neighbor selection, sequential updates, the
   exponential switch and the embedding of a structure's charge and spin multiplicity),
-  not compressed, from `.dp` files. Not yet: DPA-4;
+  from `.dp` files; DPA-2 also compressed. Not yet: DPA-4;
+- model compression as deepmd-kit's `dp compress` (`compress`), also for DPA-2, which
+  deepmd-kit can only compress into PyTorch `.pth` files;
 - energy fitting, with `atom_ener`, frame and atomic parameters (`fparam`, `aparam`,
   with `default_fparam`) and the case embedding of multi-task models;
 - type exclusions: a descriptor's `exclude_types`, a model's `pair_exclude_types` and
@@ -63,6 +65,15 @@ The Molly interface loads with `using Molly`.
 
   ```bash
   dp convert-backend model.pth model.dp
+  ```
+
+  Compressed `.dp` files (`dp --dp compress`) load directly. `compress` compresses a
+  model itself, DPA-2 included:
+
+  ```julia
+  tree = compress(read_dp("model.dp"); min_nbor_dist=0.9)   # closest distance in the training data
+  pot = DeepPotential(tree)
+  write_dp("compressed.dp", tree)
   ```
 
   In DP+ZBL and other linear models, each model's energy includes its own output bias,
