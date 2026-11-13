@@ -156,7 +156,7 @@ end
 # last: per neighbor type (one side), or per (neighbor, center) pair at center × (ntypes +
 # 1) + neighbor, as deepmd-kit's rows; read here as columns.
 function strip_type_table(vars::AbstractDict, type_embedding::AbstractDict, one_side::Bool)
-    tebd_net, tebd_ps = build_net(type_embedding["embedding"], Float64)
+    tebd_net, tebd_ps = build_net(type_embedding_tree(type_embedding), Float64)
     nt = first(tebd_net.layers).in_dims
     E = hcat(first(tebd_net(one_hot_types(nt, Float64), tebd_ps, NamedTuple())), zeros(out_dims(tebd_net), 1))
     net, ps = build_net(only(vars["embeddings_strip"]["networks"]), Float64)

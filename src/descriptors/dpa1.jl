@@ -500,13 +500,11 @@ function build_dpa1(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     data["spin"] === nothing || throw(ArgumentError("spin models are not supported"))
     get(data["env_mat"], "use_exp_switch", false) &&
         throw(ArgumentError("the exponential switch function is not supported yet"))
-    get(data, "use_econf_tebd", false) &&
-        throw(ArgumentError("type embeddings from electronic configurations (use_econf_tebd) are not supported yet"))
     get(data, "lmax", 1) == 1 || throw(ArgumentError("DPA-1 with lmax > 1 is not supported yet"))
     mode = get(data, "tebd_input_mode", kind == "se_atten_v2" ? "strip" : "concat")
     mode in ("concat", "strip") || throw(ArgumentError("unknown tebd_input_mode \"$mode\""))
     tf && mode == "strip" && throw(ArgumentError("TensorFlow $kind models in strip mode are not supported yet"))
-    tebd_net, tebd_ps = build_net(data["type_embedding"]["embedding"], T)
+    tebd_net, tebd_ps = build_net(type_embedding_tree(data["type_embedding"]), T)
     net, net_ps = single_network(tabulated_collection(data["embeddings"], get(data, "compress", nothing)), T)
     strip, strip_ps = mode == "strip" ? single_network(data["embeddings_strip"], T) : (nothing, nothing)
     built = [build_attention_layer(l, T; norm_floor=tf ? 1e-12 : 0.0)

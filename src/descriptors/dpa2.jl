@@ -94,8 +94,6 @@ end
 
 function build_dpa2(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
     tensorflow && throw(ArgumentError("TensorFlow DPA-2 models are not supported"))
-    get(data, "use_econf_tebd", false) &&
-        throw(ArgumentError("type embeddings from electronic configurations (use_econf_tebd) are not supported yet"))
     data["@version"] < 3 && throw(ArgumentError("DPA-2 models before version 3 are not supported"))
     ri, rf = data["repinit_args"], data["repformer_args"]
     for (key, block) in (("repinit_variable", ri), ("repformers_variable", rf))
@@ -107,7 +105,7 @@ function build_dpa2(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::
     smooth = Bool(data["smooth"])
     mode = ri["tebd_input_mode"]
     mode in ("concat", "strip") || throw(ArgumentError("unknown tebd_input_mode \"$mode\""))
-    tebd_net, tebd_ps = build_net(data["type_embedding"]["embedding"], T)
+    tebd_net, tebd_ps = build_net(type_embedding_tree(data["type_embedding"]), T)
     first(tebd_net.layers).in_dims == ntypes ||
         throw(ArgumentError("the type embedding takes $(first(tebd_net.layers).in_dims) types, not $ntypes"))
     statistics(vars, nnei) = begin

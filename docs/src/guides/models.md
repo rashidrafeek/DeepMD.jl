@@ -82,7 +82,9 @@ so compress those, DPA-2 among them, with DeepMDMolly instead: see
 `attn_mask` or `exclude_types`. DPA-3 models may use dynamic neighbor selection
 (`use_dynamic_sel`), sequential updates, the exponential switch function, and an
 embedding of the structure's total charge and spin multiplicity (`add_chg_spin_ebd`; see
-[Total charge and spin](@ref)).
+[Total charge and spin](@ref)). The type embeddings of DPA-1, `se_e3_tebd`, DPA-2 and
+DPA-3 may be computed from each element's electron configuration (`use_econf_tebd`); the
+type map must then name elements.
 
 DPA-2 and DPA-3 are *message-passing* models: each layer passes features between
 neighboring atoms, so an atom's energy depends on atoms beyond the cutoff. DeepMDMolly

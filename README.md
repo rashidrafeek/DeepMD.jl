@@ -19,6 +19,7 @@ is needed at run time. For the Python-backed wrapper, see
   and DPA-3 (`dpa3`, including dynamic neighbor selection, sequential updates, the
   exponential switch and the embedding of a structure's charge and spin multiplicity),
   from `.dp` files; DPA-2 also compressed. Not yet: DPA-4;
+- type embeddings from electronic configurations (`use_econf_tebd`);
 - model compression as deepmd-kit's `dp compress` (`compress`), also for DPA-2, which
   deepmd-kit can only compress into PyTorch `.pth` files;
 - energy fitting, with `atom_ener`, frame and atomic parameters (`fparam`, `aparam`,

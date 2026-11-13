@@ -21,6 +21,10 @@ Running the tests needs no Python. No upstream model data is included.
   NumPy backend writes when it compresses them (`models/*_cmp_dp_compressed.dp`; it cannot
   compress DPA-2). `compressed/generate.py` regenerates them, with a Python whose
   deepmd-kit has its PyTorch custom operators.
+- `models/*_econf.dp` and `econf_reference.h5`: DPA-1, `se_atten_v2`, `se_e3_tebd`, DPA-2
+  and DPA-3 models with type embeddings from electronic configurations
+  (`use_econf_tebd`, type map `["Cu", "O", "Gd"]`), with deepmd-kit's PyTorch outputs on
+  the structures of `references.h5`; `econf/generate.py` regenerates them.
 - `generate_fixtures.py`: regenerates `models/<name>.dp` (except `lj_binary` and the
   TensorFlow conversions) and `references.h5`. It needs a Python with deepmd-kit >= 3.2
   and PyTorch:

@@ -157,15 +157,13 @@ function se_t_tebd_pullback(d::DescrptSeTTebd, D::AbstractArray{T, 3}, ctx, ps, 
 end
 
 function build_se_e3_tebd(data::AbstractDict, ntypes::Integer, ::Type{T}; tensorflow::Bool=false) where {T}
-    get(data, "use_econf_tebd", false) &&
-        throw(ArgumentError("type embeddings from electronic configurations (use_econf_tebd) are not supported yet"))
     get(data, "compress", nothing) === nothing ||
         throw(ArgumentError("compressed se_e3_tebd models are not supported yet"))
     get(get(data, "env_mat", Dict()), "use_exp_switch", false) &&
         throw(ArgumentError("the exponential switch function is not supported yet"))
     mode = get(data, "tebd_input_mode", "concat")
     mode in ("concat", "strip") || throw(ArgumentError("unknown tebd_input_mode \"$mode\""))
-    tebd_net, tebd_ps = build_net(data["type_embedding"]["embedding"], T)
+    tebd_net, tebd_ps = build_net(type_embedding_tree(data["type_embedding"]), T)
     first(tebd_net.layers).in_dims == ntypes ||
         throw(ArgumentError("the type embedding takes $(first(tebd_net.layers).in_dims) types, not $ntypes"))
     net, net_ps = single_network(data["embeddings"], T)
