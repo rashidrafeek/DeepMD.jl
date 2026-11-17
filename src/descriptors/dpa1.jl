@@ -262,7 +262,7 @@ function dpa1_pullback(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, ds
     sw = switch_weights(D, ctx.mask, d.rcut_smth, d.rcut)
     tebd = type_embeddings(d, ps, T)
     G, embedding_back = neighbor_embedding_pullback(d, R, sw, tebd, ctx, ps)
-    dirs = slot_directions(R, d.dir_floor)
+    dirs = isempty(d.attention) ? nothing : slot_directions(R, d.dir_floor)
     attention_backs = []
     for (a, p) in zip(d.attention, ps.attention)
         G, back = attention_pullback(a, G, ctx.mask, dirs, sw, p)
@@ -282,12 +282,15 @@ function dpa1_pullback(d::DescrptDPA1, D::AbstractArray{T, 3}, ctx, ps, davg, ds
         Δgr ./= d.original_nnei
         ΔG = batched_mul(Δgr, R)
         ΔR = batched_mul(batched_transpose(Δgr), G)
-        Δsw, Δdirs = zeros_like(D, T, nnei, nat), zeros_like(D, T, 3, nnei, nat)
+        Δsw = zeros_like(D, T, nnei, nat)
+        Δdirs = isempty(attention_backs) ? nothing : zeros_like(D, T, 3, nnei, nat)
         for back in Iterators.reverse(attention_backs)
             ΔG = back(ΔG, Δdirs, Δsw)
         end
         embedding_back(ΔG, ΔR, Δsw)
-        slot_directions_pullback!(ΔR, Δdirs, R, d.dir_floor)
+        if !isempty(attention_backs)
+            slot_directions_pullback!(ΔR, Δdirs, R, d.dir_floor)
+        end
         ΔD = env_matrix_pullback(ΔR ./ dstd, D, ctx.mask, d.rcut_smth, d.rcut; protection=d.protection)
         return switch_pullback!(ΔD, Δsw, D, ctx.mask, d.rcut_smth, d.rcut)
     end
