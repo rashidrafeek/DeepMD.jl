@@ -23,6 +23,9 @@
     @test full.st.out_bias ≈ [2, -1]
     deficient = @test_logs (:warn, r"underdetermined") initialize(spec, [f])
     @test deficient.st.out_bias ≈ [0.5, 0.5]
+    repeated = @test_logs (:warn, r"underdetermined") initialize(spec, fill(f, 540))
+    @test repeated.tree["training_initialization"]["composition_rank"] == 1
+    @test repeated.st.out_bias ≈ [0.5, 0.5]
     empty_species = initialize(spec, [f1]; energy_offsets=[2, -1])
     @test all(==(0.1), empty_species.st.descriptor.dstd[:, :, 2])
     truncated = SeE2ASpec(type_map=["Ar", "Kr"], sel=[1, 1],

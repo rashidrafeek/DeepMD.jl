@@ -167,10 +167,13 @@ function initialize(spec::SeE2ASpec, data; rng=Xoshiro(0), energy_offsets=nothin
         std[2:4, :, t] .= sa
     end
     composition = isempty(compositions) ? zeros(0, nt) : reduce(vcat, transpose.(compositions))
-    composition_rank = rank(composition)
+    # For tall matrices, roundoff can push repeated compositions above the
+    # default tolerance based on the smaller dimension.
+    rtol = max(size(composition)...) * eps(eltype(composition))
+    composition_rank = rank(composition; rtol)
     offsets = if energy_offsets === nothing
         composition_rank < nt && @warn "Species energy offsets are underdetermined, using minimum-norm fit" composition_rank ntypes=nt
-        isempty(energies) ? zeros(nt) : pinv(composition) * energies
+        isempty(energies) ? zeros(nt) : pinv(composition; rtol) * energies
     else
         length(energy_offsets) == nt && all(isfinite, energy_offsets) ||
             throw(ArgumentError("energy_offsets must have one finite value per species"))
