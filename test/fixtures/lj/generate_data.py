@@ -11,6 +11,7 @@ Run with any Python that has NumPy:
     python generate_data.py
 """
 
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +28,7 @@ N_PER_TYPE = 32
 DENSITY = 0.0175             # atoms / Å^3
 TEMPERATURES = [60.0, 100.0, 140.0, 180.0]
 BOX_SCALES = [0.97, 1.0, 1.04]
+HELD_OUT_TRAJECTORIES = {(100.0, 1.04), (180.0, 0.97)}
 DT = 4 * FS
 FRICTION = 1 / (500 * FS)
 EQUILIBRATION, FRAMES, STRIDE = 2000, 50, 40
@@ -105,11 +107,16 @@ def write_system(path, types, box_list, frames):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path(__file__).parent / "data")
+    parser.add_argument("--trajectory-holdout", action="store_true",
+                        help="also write a split holding out two complete trajectories")
+    args = parser.parse_args()
     rng = np.random.default_rng(2024)
     types = np.repeat(np.arange(2), N_PER_TYPE)
     rng.shuffle(types)
     box0 = (len(types) / DENSITY) ** (1 / 3)
-    frames, boxes = [], []
+    frames, boxes, held_out = [], [], []
     for temperature in TEMPERATURES:
         for scale in BOX_SCALES:
             box = box0 * scale
@@ -117,13 +124,19 @@ def main():
             run = langevin_run(rng, types, box, temperature)
             frames += run
             boxes += [box] * len(run)
+            held_out += [(temperature, scale) in HELD_OUT_TRAJECTORIES] * len(run)
             print(f"T = {temperature:5.0f} K, box = {box:.2f} Å: "
                   f"<E>/N = {np.mean([f[1] for f in run]) / len(types):+.4f} eV")
     order = rng.permutation(len(frames))
     n_valid = len(frames) // 10
-    out = Path(__file__).parent / "data"
-    for name, idx in (("valid", order[:n_valid]), ("train", order[n_valid:])):
-        write_system(out / name, types, [boxes[i] for i in idx], [frames[i] for i in idx])
+    def write_split(out, train, valid):
+        for name, idx in (("train", train), ("valid", valid)):
+            write_system(out / name, types, [boxes[i] for i in idx], [frames[i] for i in idx])
+
+    write_split(args.output, order[n_valid:], order[:n_valid])
+    if args.trajectory_holdout:
+        mask = np.asarray(held_out)
+        write_split(args.output / "trajectory", np.flatnonzero(~mask), np.flatnonzero(mask))
     # Largest neighbor counts within R_CUT, to choose sel.
     worst = np.zeros(2, dtype=int)
     for (x, *_), box in zip(frames, boxes):

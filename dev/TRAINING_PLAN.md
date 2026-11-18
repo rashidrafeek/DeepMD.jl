@@ -99,6 +99,12 @@ Local verification used CPU execution. The first core dependency-resolution atte
 encountered a TLS certificate error, and the successful run resolved from installed
 packages in offline mode.
 
+The initial CPU baseline for step 5 uses the archived Ar/Kr split and a separate
+whole-trajectory holdout. It records held-out energy, force and virial RMSE,
+wall time and peak RSS. The measurements prioritize CPU profiling on
+representative system sizes before a compiled backend.
+[Ar/Kr training benchmark](TRAINING_BENCHMARK.md)
+
 | Step | Deliverable and check before proceeding |
 |---|---|
 | 1. Establish gradient coverage | On `lj_binary.dp`, validate E-only, F-only, W-only and combined loss derivatives with central differences along multiple parameter directions in both embedding and fitting blocks. Use Float64, several perturbation sizes, a skew cell, shuffled atoms and absent types. Compare E/F/W with `evaluate`. If the mixed derivative fails, ship energy-only scope independently and isolate the failing primitive before committing to a force backend. |
