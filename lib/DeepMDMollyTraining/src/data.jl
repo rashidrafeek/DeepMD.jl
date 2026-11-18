@@ -1,0 +1,139 @@
+struct DataSetPart
+    path::String
+    types::Vector{Int}
+    periodic::Bool
+    nframes::Int
+end
+
+struct DataSystem
+    root::String
+    local_names::Union{Nothing, Vector{String}}
+    ids::Vector{Int}
+    periodic::Bool
+    sets::Vector{String}
+end
+
+function read_system(root)
+    local_map = joinpath(root, "type_map.raw")
+    names = isfile(local_map) ? String.(split(read(local_map, String))) : nothing
+    ids = parse.(Int, split(read(joinpath(root, "type.raw"), String)))
+    sets = sort(filter(p -> isdir(p) && startswith(basename(p), "set."),
+                       readdir(root; join=true)))
+    DataSystem(root, names, ids, !isfile(joinpath(root, "nopbc")), sets)
+end
+
+"""Indexed fixed-composition DeePMD NPY systems with a bounded set cache.
+Pass `type_map` in model order to remap species across systems. If a system has
+no type_map.raw, this argument explicitly declares the order of its local IDs.
+"""
+mutable struct DeepMDDataset <: AbstractVector{TrainingFrame}
+    systems::Vector{DataSystem}
+    parts::Vector{DataSetPart}
+    ends::Vector{Int}
+    type_map::Vector{String}
+    cache::Dict{Int, Vector{TrainingFrame}}
+    lru::Vector{Int}
+    cache_sets::Int
+end
+
+function DeepMDDataset(paths; type_map=nothing, cache_sets::Integer=1)
+    cache_sets > 0 || throw(ArgumentError("cache_sets must be positive"))
+    roots = paths isa AbstractString ? [paths] : collect(paths)
+    isempty(roots) && throw(ArgumentError("no system paths"))
+    names = type_map === nothing ? String[] : String.(type_map)
+    systems = [read_system(abspath(root)) for root in roots]
+    parts, ends = DataSetPart[], Int[]
+    for system in systems
+        local_names = system.local_names
+        if isempty(names)
+            local_names === nothing && throw(ArgumentError("supply type_map when type_map.raw is absent"))
+            names = String.(local_names)
+        end
+        length(unique(names)) == length(names) || throw(ArgumentError("duplicate type names"))
+        local_names === nothing && (local_names = names)
+        length(unique(local_names)) == length(local_names) || throw(ArgumentError("duplicate local types"))
+        mapping = [findfirst(==(s), names) for s in local_names]
+        any(isnothing, mapping) && throw(ArgumentError("system contains a species outside type_map"))
+        ids = system.ids
+        isempty(ids) && throw(ArgumentError("empty type.raw"))
+        all(i -> 0 <= i < length(mapping), ids) || throw(ArgumentError("invalid zero-based type ID"))
+        types = Int[mapping[i + 1] for i in ids]
+        isempty(system.sets) && throw(ArgumentError("no set.* directories in $(system.root)"))
+        for path in system.sets
+            coords = NPZ.npzread(joinpath(path, "coord.npy"))
+            ndims(coords) == 2 && size(coords, 2) == 3length(types) ||
+                throw(DimensionMismatch("coord.npy must have shape (frames, 3N)"))
+            nf = size(coords, 1)
+            nf > 0 || throw(ArgumentError("empty data set"))
+            push!(parts, DataSetPart(path, types, system.periodic, nf))
+            push!(ends, (isempty(ends) ? 0 : ends[end]) + nf)
+        end
+    end
+    DeepMDDataset(systems, parts, ends, names, Dict{Int, Vector{TrainingFrame}}(), Int[], cache_sets)
+end
+
+Base.size(data::DeepMDDataset) = (data.ends[end],)
+Base.IndexStyle(::Type{DeepMDDataset}) = IndexLinear()
+
+function check_data(run, data::DeepMDDataset)
+    data.type_map == run.model.type_map ||
+        throw(ArgumentError("dataset type_map must match model order"))
+end
+
+function refresh_training_data!(data::DeepMDDataset)
+    for system in data.systems
+        current = read_system(system.root)
+        (current.local_names, current.ids, current.periodic, current.sets) ==
+            (system.local_names, system.ids, system.periodic, system.sets) ||
+            throw(ArgumentError("dataset metadata changed in $(system.root); reopen the dataset"))
+    end
+    empty!(data.cache)
+    empty!(data.lru)
+    return nothing
+end
+
+function read_part(part)
+    arrays = Dict{Symbol, Any}()
+    n, nf = length(part.types), part.nframes
+    for (key, file, width) in ((:coords, "coord", 3n), (:cell, "box", 9),
+                               (:forces, "force", 3n), (:virial, "virial", 9),
+                               (:energy, "energy", 1))
+        path = joinpath(part.path, "$file.npy")
+        if !isfile(path)
+            key == :coords && throw(ArgumentError("missing coord.npy"))
+            key == :cell && part.periodic && throw(ArgumentError("periodic data needs box.npy"))
+            arrays[key] = nothing
+            continue
+        end
+        a = NPZ.npzread(path)
+        size(a, 1) == nf && length(a) == nf * width ||
+            throw(DimensionMismatch("$file.npy dimensions do not match coordinates"))
+        width == 1 || (ndims(a) == 2 && size(a, 2) == width) ||
+            throw(DimensionMismatch("$file.npy must be a flattened per-frame matrix"))
+        arrays[key] = reshape(a, nf, width)
+    end
+    row(key, i, shape) = arrays[key] === nothing ? nothing :
+        reshape(copy(arrays[key][i, :]), shape)
+    return [TrainingFrame(row(:coords, i, (3, n)),
+                part.periodic ? row(:cell, i, (3, 3)) : nothing, part.types;
+                energy=arrays[:energy] === nothing ? nothing : arrays[:energy][i, 1],
+                forces=row(:forces, i, (3, n)), virial=row(:virial, i, (3, 3)))
+            for i in 1:nf]
+end
+
+function Base.getindex(data::DeepMDDataset, i::Int)
+    checkbounds(data, i)
+    part = searchsortedfirst(data.ends, i)
+    if !haskey(data.cache, part)
+        frames = read_part(data.parts[part])
+        if length(data.lru) == data.cache_sets
+            delete!(data.cache, popfirst!(data.lru))
+        end
+        data.cache[part] = frames
+    end
+    filter!(!=(part), data.lru)
+    push!(data.lru, part)
+    offset = part == 1 ? 0 : data.ends[part - 1]
+    # Caller mutation cannot silently change the cached dataset.
+    deepcopy(data.cache[part][i - offset])
+end

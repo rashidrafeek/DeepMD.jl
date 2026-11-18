@@ -1,0 +1,125 @@
+# Mixed parameter/displacement derivatives on the shipped, trained se_e2_a model.
+# Keep these checks below the calculator so parameter differentiation never traverses
+# neighbor selection, inference caches, threaded buffers or host/device transfers.
+import ForwardDiff
+using LinearAlgebra: dot, norm
+
+struct TrainingGradientTag end
+
+# Restore the parameter tree's array shapes, including empty/unused parameter leaves.
+training_gradient(ps::AbstractArray{<:Number}, ::Nothing, c) = zero(ps)
+training_gradient(ps, ::Nothing, c) = map(p -> training_gradient(p, nothing, c), ps)
+training_gradient(ps::AbstractArray{<:Number}, g, c) =
+    c .* ForwardDiff.value.(g) .+ ForwardDiff.partials.(g, 1)
+training_gradient(ps, g, c) = map((p, d) -> training_gradient(p, d, c), ps, g)
+
+function training_loss(prediction, labels, weights)
+    n = size(labels.forces, 2)
+    return weights.energy * ((prediction.energy - labels.energy) / n)^2 +
+           weights.forces * sum(abs2, prediction.forces - labels.forces) / (3n) +
+           weights.virial * sum(abs2, prediction.virial - labels.virial) / (9n^2)
+end
+
+function training_loss_gradient(model, ps, st, frame, labels, weights)
+    nb, order, ctx = DeepMDMolly.prepare(
+        DeepPotential(model, ps, st), frame.x, frame.cell, frame.types)
+    energy, back = Zygote.pullback(
+        D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), nb.D)
+    G = only(back(one(energy)))
+    fv = DeepMDMolly.forces_virial(G, nb, order)
+    prediction = (; energy, fv...)
+    n = length(frame.types)
+    c = 2weights.energy * (energy - labels.energy) / n^2
+    a = (2weights.forces / (3n)) .* (fv.forces - labels.forces)[:, order.perm]
+    B = (2weights.virial / (9n^2)) .* (fv.virial - labels.virial)
+    u = zero(nb.D)
+    # F_i += G_ij, F_j -= G_ij, W -= D_ij ⊗ G_ij. These are
+    # cotangents of the loss, held fixed while differentiating the energy.
+    for i in axes(u, 3), k in axes(u, 2)
+        iszero(nb.mask[k, i]) && continue
+        j = nb.index[k, i]
+        u[:, k, i] .= a[:, i] .- a[:, j] .- transpose(B) * nb.D[:, k, i]
+    end
+    Ddual = ForwardDiff.Dual{TrainingGradientTag}.(nb.D, u)
+    raw = only(Zygote.gradient(
+        p -> DeepMDMolly.total_energy(Ddual, model, p, st, ctx), ps))
+    return training_loss(prediction, labels, weights), training_gradient(ps, raw, c), prediction
+end
+
+parameter_map(f, ps::AbstractArray{<:Number}) = f(ps)
+parameter_map(f, ps) = map(p -> parameter_map(f, p), ps)
+parameter_zip(f, ps::AbstractArray{<:Number}, ds) = f(ps, ds)
+parameter_zip(f, ps, ds) = map((p, d) -> parameter_zip(f, p, d), ps, ds)
+parameter_sum(x::Number) = x
+parameter_sum(x) = sum(parameter_sum, x)
+
+@testset "training mixed gradients" begin
+    model, ps, st = load_model(model_path("lj_binary"))
+    x, cell, types, physical = h5open(joinpath(FIXTURES, "lj_reference.h5")) do f
+        g = f["frame_0"]
+        (read(g["coord"]), read(g["cell"]), vec(read(g["atype"])) .+ 1,
+         (; energy=read(g["label_energy"]), forces=read(g["label_force"]),
+            virial=read(g["label_virial"])))
+    end
+    rng = Xoshiro(20261117)
+    permutation = randperm(rng, length(types))
+    skew = [1.0 0.12 0.03; 0.0 1.0 0.07; 0.0 0.0 1.0]
+    frames = [
+        "physical" => (; x, cell, types),
+        "shuffled" => (; x=x[:, permutation], cell, types=types[permutation]),
+        "skew" => (; x=skew * x, cell=skew * cell, types),
+        "absent species" => (; x, cell, types=ones(Int, length(types))),
+    ]
+    weights_list = [
+        (; energy=1.0, forces=0.0, virial=0.0),
+        (; energy=0.0, forces=1.0, virial=0.0),
+        (; energy=0.0, forces=0.0, virial=1.0),
+        (; energy=0.7, forces=1.3, virial=0.4),
+    ]
+    @testset "$name" for (name, frame) in frames
+        public_prediction = evaluate(frame.x, frame.cell, frame.types,
+                                     DeepPotential(model, ps, st))
+        # Synthetic targets give sizable, independent residuals in geometries with
+        # no analytic fixture labels. A nonsymmetric virial tests the transpose.
+        labels = if name == "physical"
+            physical
+        elseif name == "shuffled"
+            (; physical.energy, forces=physical.forces[:, permutation], physical.virial)
+        else
+            (; energy=public_prediction.energy + length(types),
+               forces=public_prediction.forces + randn(rng, size(x)),
+               virial=public_prediction.virial + length(types) .* randn(rng, 3, 3))
+        end
+        for weights in weights_list
+            loss, gradient, prediction = training_loss_gradient(model, ps, st, frame, labels, weights)
+            @test prediction.energy ≈ public_prediction.energy rtol=1e-11 atol=1e-11
+            @test prediction.forces ≈ public_prediction.forces rtol=1e-10 atol=1e-11
+            @test prediction.virial ≈ public_prediction.virial rtol=1e-10 atol=1e-10
+            @test loss ≈ training_loss(public_prediction, labels, weights)
+            @test parameter_sum(parameter_map(p -> count(!isfinite, p), gradient)) == 0
+            if name == "absent species"
+                @test all(p -> all(iszero, p.weight), gradient.fitting.nets[2])
+                @test all(p -> all(iszero, p.weight), gradient.descriptor.embeddings[2])
+            end
+            @testset "$weights / $block / direction $trial" for
+                    block in (:descriptor, :fitting), trial in 1:2
+                direction = parameter_map(p -> randn(rng, size(p)), ps[block])
+                magnitude = sqrt(parameter_sum(parameter_map(p -> sum(abs2, p), direction)))
+                direction = parameter_map(p -> p ./ magnitude, direction)
+                ad = parameter_sum(parameter_zip(dot, gradient[block], direction))
+                @test abs(ad) > 1e-12
+                for h in (1e-3, 3e-4, 1e-4)
+                    function displaced_loss(step)
+                        changed = parameter_zip((p, d) -> p .+ step .* d, ps[block], direction)
+                        parameters = merge(ps, NamedTuple{(block,)}((changed,)))
+                        result = evaluate(frame.x, frame.cell, frame.types,
+                                          DeepPotential(model, parameters, st))
+                        return training_loss(result, labels, weights)
+                    end
+                    fd = (displaced_loss(h) - displaced_loss(-h)) / (2h)
+                    @test isapprox(ad, fd; rtol=2e-4, atol=2e-9)
+                end
+            end
+        end
+    end
+end

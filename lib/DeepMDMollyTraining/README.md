@@ -1,0 +1,140 @@
+# DeepMDMollyTraining
+
+CPU Float64 and Float32 training of standard, uncompressed se_e2_a energy potentials.
+The companion package uses DeepMDMolly's energy model and geometry conventions.
+
+From this directory, link the checkout and install dependencies.
+
+```julia
+using Pkg
+Pkg.activate(".")
+Pkg.develop(path="../..")
+Pkg.instantiate()
+Pkg.test()
+```
+
+```julia
+using DeepMDMollyTraining, DeepMDMolly, Optimisers, Random
+
+initial = warmstart("model.dp")
+frame = TrainingFrame(coords, cell, types; energy, forces, virial)
+run = fit(initial, [frame]; steps=100, optimizer=Adam(1e-4),
+          loss=EFLoss(energy=1, forces=1, virial=0.1), rng=Xoshiro(42))
+pot = DeepPotential(run.model, run.ps, run.st)
+validation = metrics(run, [frame])
+```
+
+Coordinates and forces are 3 × N in input order, cell vectors are columns,
+types are 1-based, and the total virial uses r ⊗ f. Units are Å and eV.
+Each label can be omitted. Losses average squared per-atom energy error,
+squared force component error and squared per-atom virial component error.
+Each component has its own labeled-frame denominator within a minibatch.
+Validation reports the square roots of these reductions and frame counts.
+An active loss needs labels in the training dataset. Each epoch shuffles
+the frames that have at least one label with a positive weight.
+
+`fit` returns an owned run. Continuing a run preserves Adam moments, loss,
+batch size, RNG, permutation and position within the current epoch. The
+`steps` argument always counts additional updates. Dataset contents and order
+are hashed to detect changes on continuation.
+Supplying `Random.default_rng()` snapshots the task's state into an owned
+`Xoshiro` sampler. Older checkpoints written with a task-local RNG have
+no saved sampler state and cannot resume exactly.
+
+The derivative method and independent finite-difference checks are described
+in [the gradient report](../../dev/TRAINING_GRADIENTS.md). The production
+implementation restores zero arrays for unused parameter subtrees and rejects
+nonfinite gradients before an optimizer update.
+
+## Datasets, deployment and restart
+
+```julia
+train = DeepMDDataset("data/train"; type_map=initial.model.type_map, cache_sets=1)
+valid = DeepMDDataset("data/valid"; type_map=initial.model.type_map)
+run = fit(initial, train; steps=100, validation=valid, optimizer=Adam(1e-5))
+save_model("fitted.dp", run)
+save_checkpoint("run.h5", run)
+continued = fit(resume("run.h5"), train; steps=100, validation=valid)
+```
+
+`DeepMDDataset` also accepts a vector of system paths. It supports fixed types
+within each system, `type.raw`, `type_map.raw`, `nopbc` and flattened per-frame
+`set.*/coord.npy`, `box.npy`, `energy.npy`, `force.npy`, `virial.npy`.
+Supply the model's type map to remap each system's species names. When
+`type_map.raw` is absent, the supplied map declares the order of local IDs.
+The dataset checks dimensions when loading a set and holds at most
+`cache_sets` sets. Each returned frame owns its arrays. Cached sets assume
+stable files while training. Each `fit` call rechecks species metadata,
+periodicity and set directories, clears the cache, and hashes the current
+frame contents and order. Reopen a dataset if its metadata changed.
+
+Exports preserve imported metadata and replace network weights, optional
+bias/time-step arrays, descriptor statistics and both output bias fields.
+They can be loaded directly by `DeepPotential("fitted.dp")`.
+
+Checkpoints use HDF5 with a format version, package/Julia versions, checksum
+and a Julia Serialization payload. They contain the architecture, weights,
+normalization, constant loss weights, optimizer rule and moments, RNG,
+epoch permutation, position, batch size and dataset hash. Resume requires
+the recorded Julia and package versions. Keep the project's Manifest for
+reproducibility and load checkpoints from trusted sources. Model exports
+use the backend-neutral DeePMD format for deployment. Both writers use a
+temporary file in the destination directory and an atomic rename.
+
+The loss weights and optimizer learning rate remain constant during a run.
+Validation is evaluated at the end of each `fit` call and has no effect on
+the training gradient or normalization.
+
+## Scratch initialization
+
+```julia
+spec = SeE2ASpec(type_map=["Ar", "Kr"], rcut=6.0, rcut_smth=1.0,
+                sel=[24, 24], embedding=[8, 16, 32], axis_neuron=8,
+                fitting=[32, 32, 32], precision=Float64)
+initial = initialize(spec, train; rng=Xoshiro(42))
+run = fit(initial, train; steps=100, optimizer=Adam(1e-4))
+```
+
+Network initialization reuses DeepMDMolly's layer initializer. Statistics
+include padded zero slots and pool across neighbor slots by center species.
+Radial means and standard deviations are computed from those values.
+Angular means are zero and xyz share a pooled standard deviation.
+Standard deviations have a default floor of 0.01. An absent center species
+uses mean zero and standard deviation 0.1, matching deepmd-kit's default.
+
+Species energy offsets solve the composition/total-energy equations with
+a minimum-norm pseudoinverse. A warning reports rank deficiency, which
+commonly occurs with fixed stoichiometry. Supply `energy_offsets=[...]`
+to use explicit references. The offsets are stored in `st.out_bias` and
+the fitting bias starts at zero. Actual neighbor counts are measured
+before slot truncation. A warning reports inadequate `sel`. Diagnostics
+are saved in `run.tree["training_initialization"]`.
+
+Use `warmstart(path; precision=Float32)` or `SeE2ASpec(...; precision=Float32)`
+for single-precision parameters. Learning rate and loss weights stay constant
+within a run. Checkpoints require matching Julia, core, trainer and Optimisers
+versions. Retain the environment manifest for reproducible continuation.
+
+## Verification and sources
+
+The companion tests cover mixed gradients, synthetic fitting, partial labels,
+absent species, ragged batches, dataset conventions and cache bounds, changed
+data detection, checkpoint corruption, exact interrupted/resumed updates,
+fresh-process inference, seeded scratch initialization, rank deficiency,
+truncation and Float32 parameter preservation.
+
+Set `DEEPMDMOLLY_TRAINING_PYTHON` to a Python executable with deepmd-kit and
+PyTorch to additionally test exported E/F/W and scratch normalization against
+that independent implementation. For example, in a shell:
+
+```sh
+DEEPMDMOLLY_TRAINING_PYTHON=/path/to/python julia --project=. test/runtests.jl
+```
+
+The implementation follows Optimisers' explicit state/parameter update API
+and DeePMD's fixed-composition NPY format. Checkpoint compatibility follows
+Julia Serialization's version and type-definition constraints.
+[Optimisers API](https://fluxml.ai/Optimisers.jl/stable/api/) ·
+[DeePMD datasets](https://docs.deepmodeling.com/projects/deepmd/en/stable/data/data-conv.html) ·
+[Julia Serialization](https://docs.julialang.org/en/v1/stdlib/Serialization/) ·
+[DeePMD statistics implementation](https://github.com/deepmodeling/deepmd-kit/blob/v3.2.0/deepmd/dpmodel/utils/env_mat_stat.py)

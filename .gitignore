@@ -6,5 +6,6 @@ __pycache__/
 *.log
 /test/fixtures/lj/data/
 /dev/compare_deepmdjl/Manifest.toml
+/lib/DeepMDMollyTraining/Manifest.toml
 /dev/benchmarks/water/work/
 /docs/build/

@@ -58,6 +58,7 @@ include("compress.jl")
 include("linear.jl")
 include("forces.jl")
 include("calculator.jl")
+include("training_interface.jl")
 include("precompile.jl")
 
 end

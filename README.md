@@ -60,6 +60,11 @@ Pkg.add(url="https://github.com/rashidrafeek/DeepMDMolly.jl")
 
 The Molly interface loads with `using Molly`.
 
+CPU training of dense `se_e2_a` models is available through the companion
+[DeepMDMollyTraining package](lib/DeepMDMollyTraining/README.md). It supports
+fine-tuning, scratch initialization, DeePMD NPY datasets, resumable optimization
+and export to `.dp` for use with this evaluator and deepmd-kit.
+
 ## Models
 
 - **`.dp`**: deepmd-kit's backend-neutral format. Convert a PyTorch model with
