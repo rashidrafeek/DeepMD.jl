@@ -1,6 +1,6 @@
 name = "DeepMDMollyTraining"
 uuid = "5c877633-6f44-4c40-976e-724b9559c3b0"
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 DeepMDMolly = "76a78173-aff9-4019-bba4-38796a3ff398"

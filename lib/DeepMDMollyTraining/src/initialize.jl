@@ -1,6 +1,8 @@
 """Scratch se_e2_a architecture. Widths and sel are explicit. Statistics use the
 training data only, padded zeros and a shared angular scale. std_floor defaults
 to DeePMD's 0.01. CPU Float64 and Float32 parameters are supported.
+`resnet_dt` sets residual time steps in the embedding networks (deepmd-kit's
+`descriptor.resnet_dt`) and `fitting_resnet_dt`, which defaults to it, in the fitting networks.
 """
 struct SeE2ASpec
     type_map::Vector{String}
@@ -12,11 +14,13 @@ struct SeE2ASpec
     fitting::Vector{Int}
     type_one_side::Bool
     resnet_dt::Bool
+    fitting_resnet_dt::Bool
     std_floor::Float64
     precision::DataType
     function SeE2ASpec(; type_map, rcut=6.0, rcut_smth=0.5, sel,
                       embedding=[8, 16, 32], axis_neuron=8, fitting=[32, 32, 32],
-                      type_one_side=true, resnet_dt=true, std_floor=0.01, precision=Float64)
+                      type_one_side=true, resnet_dt=true, fitting_resnet_dt=resnet_dt,
+                      std_floor=0.01, precision=Float64)
         !isempty(type_map) && length(unique(type_map)) == length(type_map) ||
             throw(ArgumentError("type_map must be nonempty and unique"))
         length(sel) == length(type_map) && all(>=(0), sel) && sum(sel) > 0 ||
@@ -28,17 +32,19 @@ struct SeE2ASpec
         isfinite(std_floor) && std_floor > 0 || throw(ArgumentError("invalid std_floor"))
         precision in (Float32, Float64) || throw(ArgumentError("precision must be Float32 or Float64"))
         new(String.(type_map), rcut, rcut_smth, collect(sel), collect(embedding),
-            axis_neuron, collect(fitting), type_one_side, resnet_dt, std_floor, precision)
+            axis_neuron, collect(fitting), type_one_side, resnet_dt, fitting_resnet_dt,
+            std_floor, precision)
     end
 end
 
 function network_tree(rng, input, widths, spec; fitting=false)
     outputs = fitting ? [widths; 1] : widths
+    resnet_dt = fitting ? spec.fitting_resnet_dt : spec.resnet_dt
     layers = Any[]
     ni = input
     for (k, no) in enumerate(outputs)
         final = fitting && k == length(outputs)
-        timestep = !final && spec.resnet_dt && no in (ni, 2ni)
+        timestep = !final && resnet_dt && no in (ni, 2ni)
         layer = DeepMDMolly.DPLayer(ni, no, final ? identity : tanh;
                                    use_timestep=timestep, resnet=!final)
         p = DeepMDMolly.LuxCore.initialparameters(rng, layer)
@@ -53,7 +59,7 @@ function network_tree(rng, input, widths, spec; fitting=false)
     end
     tree = Dict{String, Any}("@class"=>fitting ? "FittingNetwork" : "EmbeddingNetwork",
         "@version"=>fitting ? 1 : 2, "in_dim"=>input, "neuron"=>copy(widths),
-        "activation_function"=>"tanh", "resnet_dt"=>spec.resnet_dt,
+        "activation_function"=>"tanh", "resnet_dt"=>resnet_dt,
         "precision"=>lowercase(string(spec.precision)), "layers"=>layers)
     fitting ? (tree["out_dim"]=1; tree["bias_out"]=true) : (tree["bias"]=true)
     tree
@@ -79,7 +85,7 @@ function scratch_tree(spec, rng)
     dim = last(spec.embedding) * spec.axis_neuron
     fitting = Dict{String, Any}("@class"=>"Fitting", "@version"=>4, "type"=>"ener",
         "var_name"=>"energy", "dim_out"=>1, "ntypes"=>nt, "dim_descrpt"=>dim,
-        "neuron"=>copy(spec.fitting), "resnet_dt"=>spec.resnet_dt, "mixed_types"=>false,
+        "neuron"=>copy(spec.fitting), "resnet_dt"=>spec.fitting_resnet_dt, "mixed_types"=>false,
         "activation_function"=>"tanh", "precision"=>lowercase(string(T)),
         "type_map"=>copy(spec.type_map), "exclude_types"=>Any[], "atom_ener"=>Any[],
         "numb_fparam"=>0, "numb_aparam"=>0, "dim_case_embd"=>0, "default_fparam"=>nothing,
@@ -98,7 +104,7 @@ function scratch_tree(spec, rng)
             "axis_neuron"=>spec.axis_neuron, "type_one_side"=>spec.type_one_side,
             "resnet_dt"=>spec.resnet_dt, "precision"=>lowercase(string(T))),
         "fitting_net"=>Dict{String, Any}("neuron"=>copy(spec.fitting),
-            "resnet_dt"=>spec.resnet_dt, "precision"=>lowercase(string(T))))
+            "resnet_dt"=>spec.fitting_resnet_dt, "precision"=>lowercase(string(T))))
     Dict{String, Any}("model"=>model, "model_def_script"=>config, "backend"=>"DeepMDMollyTraining")
 end
 

@@ -28,13 +28,16 @@ Coordinates and forces are 3 × N in input order, cell vectors are columns,
 types are 1-based, and the total virial uses r ⊗ f. Units are Å and eV.
 Each label can be omitted. Losses average squared per-atom energy error,
 squared force component error and squared per-atom virial component error.
+`EFLoss(...; intensive=false)` divides the squared energy and virial errors by
+N instead of N², as deepmd-kit does by default.
 Each component has its own labeled-frame denominator within a minibatch.
 Validation reports the square roots of these reductions and frame counts.
 An active loss needs labels in the training dataset. Each epoch shuffles
 the frames that have at least one label with a positive weight.
 
 `fit` returns an owned run. Continuing a run preserves Adam moments, loss,
-batch size, RNG, permutation and position within the current epoch. The
+learning-rate schedule, batch size, RNG, permutation and position within the
+current epoch. The
 `steps` argument always counts additional updates. Dataset contents and order
 are hashed to detect changes on continuation.
 Supplying `Random.default_rng()` snapshots the task's state into an owned
@@ -74,16 +77,39 @@ They can be loaded directly by `DeepPotential("fitted.dp")`.
 
 Checkpoints use HDF5 with a format version, package/Julia versions, checksum
 and a Julia Serialization payload. They contain the architecture, weights,
-normalization, constant loss weights, optimizer rule and moments, RNG,
+normalization, loss weights, learning-rate schedule, optimizer rule and moments, RNG,
 epoch permutation, position, batch size and dataset hash. Resume requires
 the recorded Julia and package versions. Keep the project's Manifest for
 reproducibility and load checkpoints from trusted sources. Model exports
 use the backend-neutral DeePMD format for deployment. Both writers use a
 temporary file in the destination directory and an atomic rename.
 
-The loss weights and optimizer learning rate remain constant during a run.
 Validation is evaluated at the end of each `fit` call and has no effect on
 the training gradient or normalization.
+
+## Learning-rate and loss schedules
+
+```julia
+steps = 20_000
+schedule = ExponentialDecay(start=2e-3, stop=1e-5, steps=steps, decay_steps=500)
+loss = EFLoss(energy=0.02 => 2, forces=1000 => 1, virial=0.02 => 1, intensive=false)
+run = fit(initial, train; steps, loss, learning_rate=schedule, rng=Xoshiro(1))
+```
+
+This reproduces deepmd-kit's `exp` learning rate and energy-loss prefactors.
+`ExponentialDecay` decays in a staircase every `decay_steps` updates (or
+continuously with `smooth=true`) from `start` to `stop` at `steps`. As in
+deepmd-kit, a `decay_steps` that is not below `steps` is replaced by a shorter
+interval. Before each update, `fit` sets the optimizer's rate from the number of
+completed updates. A weight given as `start => limit` becomes
+`limit + (start - limit) * lr / start_lr`. Without `learning_rate`, the
+optimizer's rate is constant and pair weights use their start values.
+`learning_rate` may also be a number. The default optimizer is Adam at the
+schedule's start rate; an explicit optimizer keeps its other settings.
+Checkpoints store the schedule, so a resumed run continues it.
+The schedule and loss reduction are checked against deepmd-kit's
+`LearningRateExp` and `EnergyStdLoss` when the Python comparison is enabled.
+Warmup and the other deepmd-kit schedules are not implemented.
 
 ## Scratch initialization
 
@@ -110,10 +136,14 @@ the fitting bias starts at zero. Actual neighbor counts are measured
 before slot truncation. A warning reports inadequate `sel`. Diagnostics
 are saved in `run.tree["training_initialization"]`.
 
+`resnet_dt` sets residual time steps in the embedding networks and
+`fitting_resnet_dt` (default: the same) in the fitting networks, like
+deepmd-kit's `descriptor.resnet_dt` and `fitting_net.resnet_dt`.
+
 Use `warmstart(path; precision=Float32)` or `SeE2ASpec(...; precision=Float32)`
-for single-precision parameters. Learning rate and loss weights stay constant
-within a run. Checkpoints require matching Julia, core, trainer and Optimisers
-versions. Retain the environment manifest for reproducible continuation.
+for single-precision parameters. Checkpoints require matching Julia, core,
+trainer and Optimisers versions. Retain the environment manifest for
+reproducible continuation.
 
 ## Verification and sources
 
@@ -121,11 +151,12 @@ The companion tests cover mixed gradients, synthetic fitting, partial labels,
 absent species, ragged batches, dataset conventions and cache bounds, changed
 data detection, checkpoint corruption, exact interrupted/resumed updates,
 fresh-process inference, seeded scratch initialization, rank deficiency,
-truncation and Float32 parameter preservation.
+truncation, Float32 parameter preservation, learning-rate and loss-weight
+schedules, deepmd-kit's loss normalization and restart across a decay step.
 
 Set `DEEPMDMOLLY_TRAINING_PYTHON` to a Python executable with deepmd-kit and
-PyTorch to additionally test exported E/F/W and scratch normalization against
-that independent implementation. For example, in a shell:
+PyTorch to additionally test exported E/F/W, scratch normalization, the
+learning-rate schedule and the loss value against that independent implementation. For example, in a shell:
 
 ```sh
 DEEPMDMOLLY_TRAINING_PYTHON=/path/to/python julia --project=. test/runtests.jl

@@ -6,7 +6,7 @@ owned_rng(rng::Random.TaskLocalRNG) = copy(rng)
 function scan_training_data(data, loss)
     refresh_training_data!(data)
     ctx = SHA.SHA2_256_CTX()
-    active = filter(key -> getproperty(loss, key) > 0, (:energy, :forces, :virial))
+    active = loss_terms(loss)
     found = Set{Symbol}()
     eligible = Int[]
     io = IOBuffer()
@@ -25,23 +25,37 @@ end
 """Perform additional CPU updates on an owned copy. Data supports integer indexing.
 Epochs shuffle frames with at least one active label. Ragged batches average
 each term over frames with that label.
+
+`learning_rate` (a number or an [`ExponentialDecay`](@ref)) sets the optimizer's rate
+before every update from the count of completed updates, and scales pair loss weights
+by `lr / start_lr`. Without it the optimizer's own rate stays fixed and pair weights
+use their start values. Like the loss and optimizer, it is kept on continuation.
 """
 function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
-             loss=initial.loss, optimizer=nothing, batchsize=initial.batchsize, rng=nothing)
+             loss=initial.loss, optimizer=nothing, batchsize=initial.batchsize, rng=nothing,
+             learning_rate=nothing)
     steps >= 0 || throw(ArgumentError("steps must be nonnegative"))
     batchsize > 0 || throw(ArgumentError("batchsize must be positive"))
     isempty(data) && throw(ArgumentError("empty training data"))
     check_data(initial, data)
     identity, active, found, eligible = scan_training_data(data, loss)
     run = deepcopy(initial)
+    learning_rate === nothing || learning_rate isa Union{Real, ExponentialDecay} ||
+        throw(ArgumentError("learning_rate must be a number or an ExponentialDecay"))
+    learning_rate isa Real && !(isfinite(learning_rate) && learning_rate > 0) &&
+        throw(ArgumentError("learning_rate must be positive"))
     if run.optimizer_state === nothing
-        run.optimizer_state = Optimisers.setup(something(optimizer, Optimisers.Adam(1e-3)), run.ps)
+        default = learning_rate === nothing ? Optimisers.Adam(1e-3) :
+            Optimisers.Adam(start_rate(learning_rate))
+        run.optimizer_state = Optimisers.setup(something(optimizer, default), run.ps)
+        run.learning_rate = learning_rate isa Real ? Float64(learning_rate) : learning_rate
         run.rng = owned_rng(something(rng, run.rng))
         run.loss, run.batchsize, run.data_id = loss, batchsize, identity
     else
         identity == run.data_id || throw(ArgumentError("training data changed since checkpoint"))
-        optimizer === nothing && rng === nothing && batchsize == run.batchsize && loss == run.loss ||
-            throw(ArgumentError("continuation retains optimizer, RNG, batch size and loss"))
+        optimizer === nothing && rng === nothing && learning_rate === nothing &&
+            batchsize == run.batchsize && loss == run.loss ||
+            throw(ArgumentError("continuation retains optimizer, learning rate, RNG, batch size and loss"))
         if length(run.permutation) > length(eligible)
             # Older checkpoints also shuffled frames without active labels.
             usable = BitSet(eligible)
@@ -59,7 +73,13 @@ function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
         end
         last = run.cursor + min(run.batchsize, length(run.permutation) - run.cursor + 1) - 1
         batch = [data[i] for i in run.permutation[run.cursor:last]]
-        value, gradient = loss_and_gradient(run, batch, run.loss)
+        ratio = 1.0
+        if run.learning_rate !== nothing
+            rate = DeepMDMollyTraining.learning_rate(run.learning_rate, run.step)
+            Optimisers.adjust!(run.optimizer_state, rate)
+            ratio = rate / start_rate(run.learning_rate)
+        end
+        value, gradient = loss_and_gradient(run, batch, run.loss; ratio)
         isfinite(value) || error("nonfinite loss at step $(run.step + 1)")
         tree_map(gradient) do g
             all(isfinite, g) || error("nonfinite gradient")

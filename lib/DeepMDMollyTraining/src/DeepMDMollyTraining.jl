@@ -3,7 +3,7 @@ module DeepMDMollyTraining
 using DeepMDMolly, LinearAlgebra, Random
 import ForwardDiff, Zygote, Optimisers, HDF5, NPZ, Serialization, SHA
 
-export TrainingFrame, EFLoss, warmstart, fit, loss_and_gradient, metrics
+export TrainingFrame, EFLoss, ExponentialDecay, warmstart, fit, loss_and_gradient, metrics
 export DeepMDDataset, save_model, save_checkpoint, resume
 export SeE2ASpec, initialize
 

@@ -24,18 +24,79 @@ struct TrainingFrame
     end
 end
 
-"""Weights for squared per-atom energy, mean force component and per-atom virial errors."""
+"""
+    EFLoss(; energy=1, forces=1, virial=0, intensive=true)
+
+Weights for squared energy, mean force component and virial component errors.
+A weight is a number or a `start => limit` pair. With a learning-rate schedule,
+pairs interpolate as in deepmd-kit: `limit + (start - limit) * lr / start_lr`.
+Without one, the start weight applies. `intensive=true` divides energy and virial
+errors by N² (squared per-atom errors); `intensive=false` divides by N, as
+deepmd-kit does by default (`intensive_ener_virial = false`).
+"""
 struct EFLoss
     energy::Float64
     forces::Float64
     virial::Float64
-    function EFLoss(; energy=1.0, forces=1.0, virial=0.0)
-        all(x -> isfinite(x) && x >= 0, (energy, forces, virial)) ||
+    limit_energy::Float64
+    limit_forces::Float64
+    limit_virial::Float64
+    intensive::Bool
+    function EFLoss(; energy=1.0, forces=1.0, virial=0.0, intensive::Bool=true)
+        start = map(w -> Float64(w isa Pair ? first(w) : w), (energy, forces, virial))
+        limit = map(w -> Float64(w isa Pair ? last(w) : w), (energy, forces, virial))
+        all(x -> isfinite(x) && x >= 0, (start..., limit...)) ||
             throw(ArgumentError("weights must be finite and nonnegative"))
-        energy + forces + virial > 0 || throw(ArgumentError("a loss weight must be positive"))
-        new(energy, forces, virial)
+        sum(start) + sum(limit) > 0 || throw(ArgumentError("a loss weight must be positive"))
+        new(start..., limit..., intensive)
     end
 end
+
+loss_terms(loss::EFLoss) = filter(key -> getproperty(loss, key) > 0 ||
+    getproperty(loss, Symbol(:limit_, key)) > 0, (:energy, :forces, :virial))
+
+"""Weights at a learning-rate ratio `lr / start_lr` (1 at the start of a schedule).
+deepmd-kit's `limit + (start - limit) * ratio`, written to be exact at both ends.
+"""
+loss_weights(loss::EFLoss, ratio=1.0) = (;
+    (key => getproperty(loss, key) * ratio + getproperty(loss, Symbol(:limit_, key)) * (1 - ratio)
+     for key in (:energy, :forces, :virial))...)
+
+"""
+    ExponentialDecay(; start, stop, steps, decay_steps=5000, smooth=false)
+
+deepmd-kit's `exp` learning-rate schedule without warmup: `start * r^⌊s / decay_steps⌋`
+(or `r^(s / decay_steps)` when `smooth`), with `r = (stop / start)^(decay_steps / steps)`
+and the rate held at or above `stop`. `s` counts completed updates. As in deepmd-kit,
+`decay_steps >= steps` is replaced by `steps ÷ 100 + 1` (at most 100).
+"""
+struct ExponentialDecay
+    start::Float64
+    stop::Float64
+    decay_steps::Int
+    decay_rate::Float64
+    smooth::Bool
+    function ExponentialDecay(; start, stop, steps::Integer, decay_steps::Integer=5000,
+                              smooth::Bool=false)
+        isfinite(start) && start > 0 || throw(ArgumentError("start must be positive"))
+        isfinite(stop) && 0 <= stop || throw(ArgumentError("stop must be nonnegative"))
+        steps > 0 && decay_steps > 0 || throw(ArgumentError("steps and decay_steps must be positive"))
+        if decay_steps >= steps
+            decay_steps = steps ÷ 10 > 100 ? 100 : steps ÷ 100 + 1
+        end
+        rate = exp(log(max(stop, 1e-10) / start) / (steps / decay_steps))
+        new(start, stop, decay_steps, rate, smooth)
+    end
+end
+
+"""Learning rate for the update after `step` completed updates."""
+function learning_rate(s::ExponentialDecay, step::Integer)
+    exponent = s.smooth ? step / s.decay_steps : Float64(step ÷ s.decay_steps)
+    max(s.start * s.decay_rate^exponent, s.stop)
+end
+learning_rate(rate::Real, step::Integer) = Float64(rate)
+start_rate(s::ExponentialDecay) = s.start
+start_rate(rate::Real) = Float64(rate)
 
 mutable struct TrainingRun
     model
@@ -44,6 +105,7 @@ mutable struct TrainingRun
     tree::Dict{String, Any}
     optimizer_state
     loss::EFLoss
+    learning_rate::Union{Nothing, Float64, ExponentialDecay}
     rng
     step::Int
     permutation::Vector{Int}
@@ -66,7 +128,7 @@ end
 function new_run(tree; precision=Float64)
     model, ps, st = load_model(tree; precision)
     check_model(model)
-    TrainingRun(model, ps, st, tree, nothing, EFLoss(), Xoshiro(0), 0,
+    TrainingRun(model, ps, st, tree, nothing, EFLoss(), nothing, Xoshiro(0), 0,
                 Int[], 1, 1, "", NamedTuple[])
 end
 
@@ -91,35 +153,40 @@ restore_gradient(p::AbstractArray{<:Number}, g, c) =
     eltype(p).(gradient_value.(g, c))
 restore_gradient(p, g, c) = map((a, b) -> restore_gradient(a, b, c), p, g)
 
-function component_errors(pred, frame)
+# Energy and virial errors are divided by N² (intensive) or N (deepmd-kit's default).
+size_norm(n, intensive) = intensive ? n^2 : n
+
+function component_errors(pred, frame; intensive=true)
     n = length(frame.types)
-    (; energy=frame.energy === nothing ? 0.0 : ((pred.energy - frame.energy) / n)^2,
+    m = size_norm(n, intensive)
+    (; energy=frame.energy === nothing ? 0.0 : (pred.energy - frame.energy)^2 / m,
        forces=frame.forces === nothing ? 0.0 : sum(abs2, pred.forces - frame.forces) / (3n),
-       virial=frame.virial === nothing ? 0.0 : sum(abs2, pred.virial - frame.virial) / (9n^2))
+       virial=frame.virial === nothing ? 0.0 : sum(abs2, pred.virial - frame.virial) / (9m))
 end
 
-function frame_gradient(run, frame, weights)
+function frame_gradient(run, frame, weights; intensive=true)
     maximum(frame.types) <= length(run.model.type_map) || throw(ArgumentError("unknown atom type"))
     prepared = DeepMDMolly.prepare_frame(
         run.model, run.ps, run.st, frame.coords, frame.cell, frame.types)
     nb, order, ctx = prepared.neighbors, prepared.order, prepared.context
     E(D, p) = DeepMDMolly.total_energy(D, run.model, p, run.st, ctx)
     n = length(frame.types)
+    m = size_norm(n, intensive)
     if weights.forces == 0 && weights.virial == 0
         energy, back = Zygote.pullback(p -> E(nb.D, p), run.ps)
-        c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / n^2
-        error = frame.energy === nothing ? 0.0 : ((energy - frame.energy) / n)^2
+        c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
+        error = frame.energy === nothing ? 0.0 : (energy - frame.energy)^2 / m
         return (; energy=error, forces=0.0, virial=0.0),
                restore_gradient(run.ps, only(back(one(energy))), c)
     end
     energy, back = Zygote.pullback(D -> E(D, run.ps), nb.D)
     G = only(back(one(energy)))
     pred = (; energy, DeepMDMolly.forces_virial(G, nb, order)...)
-    c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / n^2
+    c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
     a = frame.forces === nothing ? zeros(3, n) :
         (2weights.forces / (3n)) .* (pred.forces - frame.forces)[:, order.perm]
     B = frame.virial === nothing ? zeros(3, 3) :
-        (2weights.virial / (9n^2)) .* (pred.virial - frame.virial)
+        (2weights.virial / (9m)) .* (pred.virial - frame.virial)
     u = zero(nb.D)
     for i in axes(u, 3), k in axes(u, 2)
         iszero(nb.mask[k, i]) && continue
@@ -127,27 +194,30 @@ function frame_gradient(run, frame, weights)
     end
     dual = ForwardDiff.Dual{GeometryTangent}.(nb.D, u)
     raw = only(Zygote.gradient(p -> E(dual, p), run.ps))
-    return component_errors(pred, frame), restore_gradient(run.ps, raw, c)
+    return component_errors(pred, frame; intensive), restore_gradient(run.ps, raw, c)
 end
 
 as_frames(frame::TrainingFrame) = [frame]
 as_frames(frames) = frames
 check_data(run, data) = nothing
 
-"""Return batch loss and gradient. Each term averages over its labeled frames."""
-function loss_and_gradient(run::TrainingRun, batch, loss::EFLoss=run.loss)
+"""Return batch loss and gradient. Each term averages over its labeled frames.
+Pair weights use `ratio = lr / start_lr` (default 1, the start weights).
+"""
+function loss_and_gradient(run::TrainingRun, batch, loss::EFLoss=run.loss; ratio=1.0)
     check_data(run, batch)
     frames = as_frames(batch)
     isempty(frames) && throw(ArgumentError("empty batch"))
     counts = (; (key => count(f -> getproperty(f, key) !== nothing, frames)
                   for key in (:energy, :forces, :virial))...)
-    weights = (; (key => (counts[key] == 0 ? 0.0 : getproperty(loss, key) / counts[key])
+    w = loss_weights(loss, ratio)
+    weights = (; (key => (counts[key] == 0 ? 0.0 : w[key] / counts[key])
                    for key in keys(counts))...)
     sum(values(weights)) > 0 || throw(ArgumentError("batch lacks active labels"))
     gradient = tree_map(zero, run.ps)
     value = 0.0
     for frame in frames
-        errors, g = frame_gradient(run, frame, weights)
+        errors, g = frame_gradient(run, frame, weights; loss.intensive)
         value += sum(weights[key] * errors[key] for key in keys(weights))
         gradient = tree_zip(+, gradient, g)
     end

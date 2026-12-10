@@ -26,7 +26,7 @@ Resume requires the same Julia and package versions. Load trusted checkpoints on
 function save_checkpoint(path::AbstractString, run::TrainingRun)
     tree = DeepMDMolly.model_tree(run.tree, run.model, run.ps, run.st)
     precision = eltype(run.ps.fitting.nets[1][1].weight)
-    payload = (; tree, precision, run.optimizer_state, run.loss, run.rng, run.step,
+    payload = (; tree, precision, run.optimizer_state, run.loss, run.learning_rate, run.rng, run.step,
                run.permutation, run.cursor, run.batchsize, run.data_id, run.history)
     io = IOBuffer()
     Serialization.serialize(io, payload)
@@ -60,7 +60,7 @@ function resume(path::AbstractString)
     payload.rng isa Random.TaskLocalRNG &&
         throw(ArgumentError("checkpoint contains a task-local RNG without saved sampler state"))
     run = new_run(payload.tree; precision=payload.precision)
-    for key in (:optimizer_state, :loss, :rng, :step, :permutation, :cursor,
+    for key in (:optimizer_state, :loss, :learning_rate, :rng, :step, :permutation, :cursor,
                 :batchsize, :data_id, :history)
         setproperty!(run, key, getproperty(payload, key))
     end
