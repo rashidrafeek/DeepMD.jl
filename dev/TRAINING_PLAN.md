@@ -99,10 +99,21 @@ Local verification used CPU execution. The first core dependency-resolution atte
 encountered a TLS certificate error, and the successful run resolved from installed
 packages in offline mode.
 
-The initial CPU baseline for step 5 uses the archived Ar/Kr split and a separate
-whole-trajectory holdout. It records held-out energy, force and virial RMSE,
-wall time and peak RSS. The measurements prioritize CPU profiling on
-representative system sizes before a compiled backend.
+Step 5 is complete. The companion reproduces deepmd-kit's `exp` learning rate,
+its interpolated loss prefactors and its 1/N energy/virial normalization, and
+tests check them against deepmd-kit's `LearningRateExp` and `EnergyStdLoss`.
+With the archived recipe (20,000 updates), Julia and deepmd-kit 3.2 train from
+scratch on the same Ar/Kr data and are scored by the same metrics on every
+1,000-update checkpoint. Over seeds 1–3 on the archived split, the final
+validation RMSEs are 2.31e-4 vs 2.32e-4 eV/atom (energy), 3.48e-3 vs 3.59e-3
+eV/Å (force) and 8.97e-4 vs 9.48e-4 eV/atom (virial), Julia first. The learning
+curves agree within the spread between seeds, and the whole-trajectory holdout
+gives the same picture. On one CPU thread deepmd-kit is about 1.4 times faster
+per update (36 against 25 updates/s) and uses about 0.56 against 1.48 GiB, and
+Julia spends about 80 s compiling first. The dedicated training CI job runs the
+companion suite on Julia 1.10 and the latest release. The core package is
+unchanged by this step. The constant-rate baseline that preceded the schedules
+is kept in the same report.
 [Ar/Kr training benchmark](TRAINING_BENCHMARK.md)
 
 | Step | Deliverable and check before proceeding |

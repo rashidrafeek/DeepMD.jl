@@ -8,6 +8,102 @@ and withholds both complete 50-frame trajectories at 100 K / 1.04 box scale
 and 180 K / 0.97 box scale. Its disjoint training and validation sets contain
 500 and 100 frames, respectively.
 
+Both implementations train with the archived deepmd-kit recipe, and all
+checkpoints are scored by the same Julia `metrics` on the full validation set.
+Julia matches deepmd-kit's accuracy and learning curve. deepmd-kit is about
+1.4 times faster per update on one CPU thread and uses about a third of the memory.
+
+## Matched deepmd-kit recipe
+
+Both implementations use the archived recipe: 6 Å cutoff, 1 Å smoothing onset,
+24 slots per species, embedding widths 8/16/32 without residual time steps,
+axis width 8, fitting widths 32/32/32 with time steps, 20,000 updates of one frame each, Adam with deepmd-kit's
+`exp` learning rate (2e-3 decaying to 1e-5 in steps every 500 updates), and
+loss prefactors interpolated by `lr / start_lr` from 0.02/1000/0.02 to 2/1/1 for
+energy/force/virial, with deepmd-kit's 1/N normalization of the energy and
+virial terms. [Archived recipe](../test/fixtures/lj/input.json)
+On the Julia side these are `ExponentialDecay`, `EFLoss(energy=0.02 => 2,
+forces=1000 => 1, virial=0.02 => 1, intensive=false)` and
+`SeE2ASpec(resnet_dt=false, fitting_resnet_dt=true)`. Companion tests check the
+schedule and the loss value against deepmd-kit's `LearningRateExp` and
+`EnergyStdLoss`.
+
+Deepmd-kit 3.2.0 (PyTorch 2.12.0, Float64) trained with `dp --pt train`, saving
+a checkpoint every 1,000 updates. Its seed-1 run reproduces the archived
+`lj_binary.dp` exactly (validation RMSEs equal to 1e-15), which confirms that
+the generated input is the archived recipe. Seed `s` sets deepmd-kit's network
+and training seeds; in Julia it seeds weight initialization (`Xoshiro(s)`) and
+shuffling (`Xoshiro(s + 1)`). Each deepmd-kit checkpoint was converted to `.dp`
+and scored with the same Julia `metrics` as the Julia runs: unweighted RMSE over
+all validation frames. These values differ from deepmd-kit's `lcurve.out`, which
+averages per-batch RMSEs over one batch.
+
+Remaining differences are the random streams, deepmd-kit's statistics from 10
+frames per system (`data_stat_nbatch`) against the whole training split in
+Julia, and sampling: deepmd-kit draws with replacement, while Julia shuffles
+each epoch.
+
+### Accuracy
+
+Validation RMSE after 20,000 updates:
+
+| Split | Seed | Implementation | Energy (eV/atom) | Force (eV/Å) | Virial (eV/atom) |
+|---|---:|---|---:|---:|---:|
+| Archived 540/60 | 1 | DeepMDMolly | 2.10e-4 | 3.66e-3 | 9.48e-4 |
+| Archived 540/60 | 2 | DeepMDMolly | 2.49e-4 | 3.39e-3 | 8.44e-4 |
+| Archived 540/60 | 3 | DeepMDMolly | 2.34e-4 | 3.39e-3 | 8.99e-4 |
+| Archived 540/60 | mean ± sd | DeepMDMolly | 2.31e-4 ± 0.20e-4 | 3.48e-3 ± 0.16e-3 | 8.97e-4 ± 0.52e-4 |
+| Archived 540/60 | 1 | deepmd-kit | 2.89e-4 | 4.37e-3 | 1.23e-3 |
+| Archived 540/60 | 2 | deepmd-kit | 1.74e-4 | 3.45e-3 | 8.45e-4 |
+| Archived 540/60 | 3 | deepmd-kit | 2.33e-4 | 2.96e-3 | 7.69e-4 |
+| Archived 540/60 | mean ± sd | deepmd-kit | 2.32e-4 ± 0.58e-4 | 3.59e-3 ± 0.71e-3 | 9.48e-4 ± 2.5e-4 |
+| Whole trajectories 500/100 | 1 | DeepMDMolly | 2.17e-4 | 4.23e-3 | 1.12e-3 |
+| Whole trajectories 500/100 | 1 | deepmd-kit | 2.48e-4 | 4.56e-3 | 1.34e-3 |
+
+The means agree within the spread between seeds. On the whole-trajectory
+holdout, both implementations lose about 20% in force error compared with the
+archived split.
+
+### Learning curves
+
+Validation RMSE on the archived split, mean ± standard deviation over seeds 1–3:
+
+| Updates | Julia energy | deepmd-kit energy | Julia force | deepmd-kit force | Julia virial | deepmd-kit virial |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 3.2e-3 ± 1.3e-3 | 3.6e-3 ± 0.2e-3 | 7.5e-3 ± 0.3e-3 | 7.9e-3 ± 1.4e-3 | 7.5e-3 ± 0.6e-3 | 8.3e-3 ± 2.7e-3 |
+| 2,000 | 3.8e-3 ± 2.4e-3 | 2.4e-3 ± 1.4e-3 | 7.1e-3 ± 1.6e-3 | 6.4e-3 ± 0.1e-3 | 3.8e-3 ± 0.7e-3 | 2.5e-3 ± 1.3e-3 |
+| 3,000 | 1.7e-3 ± 0.9e-3 | 1.8e-3 ± 0.4e-3 | 5.0e-3 ± 0.4e-3 | 5.5e-3 ± 0.6e-3 | 1.9e-3 ± 0.6e-3 | 2.4e-3 ± 0.6e-3 |
+| 5,000 | 1.0e-3 ± 0.9e-3 | 7.8e-4 ± 5.1e-4 | 4.3e-3 ± 0.3e-3 | 4.7e-3 ± 0.6e-3 | 2.0e-3 ± 0.8e-3 | 1.5e-3 ± 0.4e-3 |
+| 10,000 | 4.7e-4 ± 1.5e-4 | 7.1e-4 ± 3.8e-4 | 3.7e-3 ± 0.2e-3 | 3.8e-3 ± 0.8e-3 | 1.4e-3 ± 0.3e-3 | 1.2e-3 ± 0.3e-3 |
+| 15,000 | 1.9e-4 ± 0.7e-4 | 5.4e-4 ± 0.6e-4 | 3.5e-3 ± 0.2e-3 | 3.6e-3 ± 0.7e-3 | 1.0e-3 ± 0.1e-3 | 1.1e-3 ± 0.4e-3 |
+| 20,000 | 2.3e-4 ± 0.2e-4 | 2.3e-4 ± 0.6e-4 | 3.5e-3 ± 0.2e-3 | 3.6e-3 ± 0.7e-3 | 9.0e-4 ± 0.5e-4 | 9.5e-4 ± 2.5e-4 |
+
+Every 1,000-update checkpoint of every run is in each run's `metrics.csv`.
+
+### Time and memory
+
+The paired runs above shared the machine and include a suspension, so they are
+not used for timing. Separate 3,000-update runs of the same recipe (archived
+split, seed 1) ran alone on an otherwise idle machine, one thread each:
+
+| Run | Steady updates/s | First update (s) | Process wall time (s) | CPU time (s) | Peak RSS (GiB) |
+|---|---:|---:|---:|---:|---:|
+| DeepMDMolly | 25 | 43.1 | 192.9 | 192.3 | 1.48 |
+| deepmd-kit, 4 data-loader workers (default) | 36 | 0.6 | 100.1 | 117.3 | 0.56 |
+| deepmd-kit, `NUM_WORKERS=0` | 36 | 0.05 | 99.1 | 100.0 | 0.56 |
+
+Steady rates are from updates 1,000–3,000: Julia's cumulative `fit` time and
+deepmd-kit's logged time per 1,000 batches. Data-loader workers do not change
+deepmd-kit's rate. At this size Julia is about 1.4 times slower per update. It
+also spends about 80 s loading and compiling before the second update. Peak RSS
+is the main process's, as reported by GNU Time. A full 20,000-update run takes
+about 15 minutes in Julia and 10 minutes in deepmd-kit at these rates.
+
+## Constant-rate baseline
+
+The first benchmark used a simpler Julia recipe and fewer updates, before
+schedules were available.
+
 Both Julia runs use the same architecture (6 Å cutoff, 1 Å smoothing onset,
 24 slots per species, embedding widths 8/16/32, axis width 8, fitting widths
 32/32/32), residual time steps in both networks, one frame per update, Adam
@@ -21,8 +117,6 @@ The archived deepmd-kit model provides a quality reference on its original
 validation split. Its original recipe used 20,000 updates, learning-rate and
 loss-weight schedules, and disabled embedding time steps.
 [Archived recipe](../test/fixtures/lj/input.json)
-
-## Results
 
 | Validation split | Model | Updates | Energy RMSE (eV/atom) | Force RMSE (eV/Å) | Virial RMSE (eV/atom) |
 |---|---|---:|---:|---:|---:|
@@ -46,10 +140,11 @@ Warm throughput divides the 2,159 updates after the first by their
 cumulative `fit` time. It includes the dataset checks at each chunk and
 excludes held-out evaluation and export.
 
-## Next performance step
+### Next performance step
 
-Profile the CPU path first. The measured warm rate was about 21–22 updates/s
-on this 64-atom system, and the first update consumed 45–53 seconds. Profile
+Profile the CPU path first. The matched-recipe timing above measured about
+25 updates/s against deepmd-kit's 36 on this 64-atom system, and a first update
+of 43 seconds. Profile
 warm geometry preparation, mixed differentiation and allocations separately
 from the first call, then repeat at a larger atom count. Benchmark a compiled
 backend if mixed differentiation dominates on representative workloads.
@@ -80,7 +175,32 @@ for split in reference trajectory; do
 done
 ```
 
+This reproduces the constant-rate baseline. The matched recipe adds the
+`deepmd` recipe argument and a seed to the Julia driver, and runs deepmd-kit
+through `training_lj_deepmd.py` (in the same directory) with a Python that has
+deepmd-kit. It then scores the deepmd-kit checkpoints:
+
+```sh
+export OMP_NUM_THREADS=1 DP_INTRA_OP_PARALLELISM_THREADS=1 DP_INTER_OP_PARALLELISM_THREADS=1
+for seed in 1 2 3; do
+    out=$work/recipe/julia/reference/seed$seed
+    julia --startup-file=no --threads=1 --project=lib/DeepMDMollyTraining \
+        dev/benchmarks/training_lj.jl "$work/datasets" reference 20000 "$out" deepmd $seed
+    run=$work/recipe/deepmd/reference/seed$seed
+    python dev/benchmarks/training_lj_deepmd.py config "$work/datasets" 20000 $seed "$run"
+    (cd "$run" && dp --pt train input.json)
+    python dev/benchmarks/training_lj_deepmd.py convert "$run"
+    julia --startup-file=no --project=lib/DeepMDMollyTraining \
+        dev/benchmarks/training_lj_score.jl "$work/datasets" "$run"
+done
+```
+
+For the trajectory split, pass `trajectory` to the Julia driver and
+`$work/datasets/trajectory` to the deepmd-kit config and the scorer.
+The recorded matched runs used deepmd-kit 3.2.0 and PyTorch 2.12.0.
+
 The driver writes a checkpoint and a `.dp` export per run and verifies that
-reloading the export reproduces the final held-out metrics. GNU Time reports
+reloading the export reproduces the final held-out metrics. It also writes the
+validation metrics at each checkpoint step to `metrics.csv`. GNU Time reports
 wall time and peak RSS for each Julia process, including compilation,
 validation and export. The logged cumulative fit times cover `fit` calls.
