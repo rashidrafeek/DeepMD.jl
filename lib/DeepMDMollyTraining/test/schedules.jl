@@ -23,6 +23,9 @@
     @test ExponentialDecay(start=1, stop=0.01, steps=5000).decay_steps == 100
     @test ExponentialDecay(start=1, stop=0.01, steps=20_000).decay_steps == 5000
     @test_throws ArgumentError ExponentialDecay(start=0, stop=0, steps=10)
+    # A growing rate would extrapolate pair weights below zero (here to energy = -17.8).
+    @test_throws "stop must not exceed start" ExponentialDecay(start=1e-3, stop=1e-2, steps=100)
+    @test Training.learning_rate(ExponentialDecay(start=1e-3, stop=1e-3, steps=100), 50) == 1e-3
 
     # Pair weights interpolate by lr / start_lr; constant weights are pairs with equal ends.
     pairs = EFLoss(energy=3 => 1, forces=10 => 2, virial=0.5 => 0.1)
@@ -40,6 +43,37 @@
     @test gp.descriptor.embeddings[2][1].weight ≈ gm.descriptor.embeddings[2][1].weight
     @test Training.loss_terms(EFLoss(energy=0 => 1, forces=0)) == (:energy,)
     @test_throws ArgumentError EFLoss(energy=1 => -1)
+    @test_throws "ratio" loss_and_gradient(initial, frame, pairs; ratio=10)
+    @test_throws "ratio" loss_and_gradient(initial, frame, pairs; ratio=-0.1)
+
+    # A term that starts at zero is active only if a schedule raises its weight.
+    energy = TrainingFrame(x, nothing, types; frame.energy)
+    forces = TrainingFrame(x, nothing, types; frame.forces)
+    late = EFLoss(energy=0 => 1, forces=1)
+    late_only = EFLoss(energy=0 => 1, forces=0)
+    @test Training.loss_terms(late, 1.0) == (:forces,)
+    @test Training.loss_terms(late, 0.01) == (:energy, :forces)
+    # At a fixed rate it stays off: its labels are neither required nor sampled.
+    @test fit(initial, [forces]; steps=1, loss=late).step == 1
+    @test fit(initial, [forces, energy]; steps=2, loss=late, learning_rate=1e-4).permutation == [1]
+    @test_throws "positive weight" fit(initial, [energy]; steps=1, loss=late_only)
+    @test_throws "positive weight" fit(initial, [energy]; steps=1, loss=late_only, learning_rate=1e-4)
+    # Under a schedule its frames are sampled from the start. Until the first decay their
+    # batches have a zero loss and gradient, whatever the shuffle.
+    staircase = ExponentialDecay(start=1e-4, stop=1e-6, steps=8, decay_steps=2)
+    waiting = fit(initial, [energy]; steps=2, loss=late_only, learning_rate=staircase)
+    @test [h.loss for h in waiting.history] == [0, 0]
+    @test waiting.ps == initial.ps
+    @test fit(waiting, [energy]; steps=1).history[end].loss > 0
+    for seed in 1:4
+        mixed = fit(initial, [energy, forces]; steps=4, loss=late, learning_rate=staircase, rng=Xoshiro(seed))
+        losses = [h.loss for h in mixed.history]
+        @test count(iszero, losses[1:2]) == 1
+        @test all(>(0), losses[3:4])
+    end
+    value, gradient = loss_and_gradient(initial, energy, late_only)
+    @test value == 0 && iszero(gradient.fitting.nets[1][1].weight)
+    @test_throws ArgumentError loss_and_gradient(initial, forces, late_only)
 
     # deepmd-kit's default normalization divides energy and virial errors by N, not N².
     extensive = EFLoss(energy=1, forces=1, virial=0.2, intensive=false)

@@ -114,6 +114,25 @@
         @test disk_continued.step == 3
         wrong_order = DeepMDDataset(dir)
         @test_throws ArgumentError fit(initial, wrong_order; steps=1)
+        # A view, as for a validation split, keeps the dataset's type-map check.
+        @test_throws "type_map" fit(initial, view(wrong_order, 1:2); steps=0)
+        @test_throws "type_map" loss_and_gradient(initial, view(wrong_order, 1:1))
+        @test_throws "type_map" Training.metrics(initial, view(wrong_order, 2:2))
+        @test_throws "type_map" fit(initial, data; steps=0, validation=view(wrong_order, 1:2))
+        # It is reread on continuation: labels changed on disk are not hidden by the cache.
+        subset = view(data, 1:1)
+        viewed = fit(initial, subset; steps=1, optimizer=Adam(1e-6))
+        @test viewed.data_id != disk_run.data_id
+        NPZ.npzwrite(joinpath(dir, "set.000", "energy.npy"), [frames[1].energy + 1])
+        @test_throws "data changed" fit(viewed, subset; steps=1)
+        NPZ.npzwrite(joinpath(dir, "set.000", "energy.npy"), [frames[1].energy])
+        @test fit(viewed, subset; steps=1).step == 2
+        # deepmd-kit's mixed_type sets hold each frame's species, which type.raw does not show.
+        marker = joinpath(dir, "set.001", "real_atom_types.npy")
+        NPZ.npzwrite(marker, [1 0 1 0])
+        @test_throws "mixed-type" DeepMDDataset(dir; type_map=["Ar", "Kr"])
+        @test_throws "mixed-type" fit(resume(checkpoint), data; steps=1)
+        rm(marker)
         data[2]
         @test length(data.cache) == 1
         changed = data[1]

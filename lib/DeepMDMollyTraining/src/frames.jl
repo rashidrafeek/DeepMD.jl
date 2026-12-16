@@ -30,7 +30,8 @@ end
 Weights for squared energy, mean force component and virial component errors.
 A weight is a number or a `start => limit` pair. With a learning-rate schedule,
 pairs interpolate as in deepmd-kit: `limit + (start - limit) * lr / start_lr`.
-Without one, the start weight applies. `intensive=true` divides energy and virial
+Without one, the start weight applies, and a term that starts at zero stays off.
+`intensive=true` divides energy and virial
 errors by N² (squared per-atom errors); `intensive=false` divides by N, as
 deepmd-kit does by default (`intensive_ener_virial = false`).
 """
@@ -52,8 +53,12 @@ struct EFLoss
     end
 end
 
-loss_terms(loss::EFLoss) = filter(key -> getproperty(loss, key) > 0 ||
-    getproperty(loss, Symbol(:limit_, key)) > 0, (:energy, :forces, :virial))
+"""Terms whose weight can be positive: those with a positive start weight, and those with
+a positive limit if the learning-rate ratio falls below 1. `floor` is the smallest ratio:
+1 without a schedule, where pair weights keep their start values.
+"""
+loss_terms(loss::EFLoss, floor=0.0) = filter(key -> getproperty(loss, key) > 0 ||
+    (floor < 1 && getproperty(loss, Symbol(:limit_, key)) > 0), (:energy, :forces, :virial))
 
 """Weights at a learning-rate ratio `lr / start_lr` (1 at the start of a schedule).
 deepmd-kit's `limit + (start - limit) * ratio`, written to be exact at both ends.
@@ -67,7 +72,8 @@ loss_weights(loss::EFLoss, ratio=1.0) = (;
 
 deepmd-kit's `exp` learning-rate schedule without warmup: `start * r^⌊s / decay_steps⌋`
 (or `r^(s / decay_steps)` when `smooth`), with `r = (stop / start)^(decay_steps / steps)`
-and the rate held at or above `stop`. `s` counts completed updates. As in deepmd-kit,
+and the rate held at or above `stop`, which must not exceed `start`: pair loss weights
+interpolate over `lr / start_lr` in [0, 1]. `s` counts completed updates. As in deepmd-kit,
 `decay_steps >= steps` is replaced by `steps ÷ 100 + 1` (at most 100).
 """
 struct ExponentialDecay
@@ -80,6 +86,8 @@ struct ExponentialDecay
                               smooth::Bool=false)
         isfinite(start) && start > 0 || throw(ArgumentError("start must be positive"))
         isfinite(stop) && 0 <= stop || throw(ArgumentError("stop must be nonnegative"))
+        # A growing rate would extrapolate pair loss weights, to negative values.
+        stop <= start || throw(ArgumentError("stop must not exceed start"))
         steps > 0 && decay_steps > 0 || throw(ArgumentError("steps and decay_steps must be positive"))
         if decay_steps >= steps
             decay_steps = steps ÷ 10 > 100 ? 100 : steps ÷ 100 + 1
@@ -97,6 +105,9 @@ end
 learning_rate(rate::Real, step::Integer) = Float64(rate)
 start_rate(s::ExponentialDecay) = s.start
 start_rate(rate::Real) = Float64(rate)
+# The smallest `lr / start_lr` of a run: 1 for a fixed rate.
+ratio_floor(s::ExponentialDecay) = s.stop / s.start
+ratio_floor(rate) = 1.0
 
 mutable struct TrainingRun
     model
@@ -202,9 +213,11 @@ as_frames(frames) = frames
 check_data(run, data) = nothing
 
 """Return batch loss and gradient. Each term averages over its labeled frames.
-Pair weights use `ratio = lr / start_lr` (default 1, the start weights).
+Pair weights use `ratio = lr / start_lr` in [0, 1] (default 1, the start weights).
+A batch whose labels all have zero weight at this ratio gives a zero loss and gradient.
 """
 function loss_and_gradient(run::TrainingRun, batch, loss::EFLoss=run.loss; ratio=1.0)
+    0 <= ratio <= 1 || throw(ArgumentError("ratio must lie in [0, 1]"))
     check_data(run, batch)
     frames = as_frames(batch)
     isempty(frames) && throw(ArgumentError("empty batch"))
@@ -213,9 +226,11 @@ function loss_and_gradient(run::TrainingRun, batch, loss::EFLoss=run.loss; ratio
     w = loss_weights(loss, ratio)
     weights = (; (key => (counts[key] == 0 ? 0.0 : w[key] / counts[key])
                    for key in keys(counts))...)
-    sum(values(weights)) > 0 || throw(ArgumentError("batch lacks active labels"))
+    any(key -> counts[key] > 0, loss_terms(loss)) || throw(ArgumentError("batch lacks active labels"))
     gradient = tree_map(zero, run.ps)
     value = 0.0
+    # Only labels of terms that a schedule has yet to switch on.
+    sum(values(weights)) > 0 || return value, gradient
     for frame in frames
         errors, g = frame_gradient(run, frame, weights; loss.intensive)
         value += sum(weights[key] * errors[key] for key in keys(weights))

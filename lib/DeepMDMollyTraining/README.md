@@ -63,6 +63,9 @@ continued = fit(resume("run.h5"), train; steps=100, validation=valid)
 `DeepMDDataset` also accepts a vector of system paths. It supports fixed types
 within each system, `type.raw`, `type_map.raw`, `nopbc` and flattened per-frame
 `set.*/coord.npy`, `box.npy`, `energy.npy`, `force.npy`, `virial.npy`.
+deepmd-kit's mixed-type systems (`set.*/real_atom_types.npy`) are rejected.
+A `view(train, indices)` selects frames, for example a validation split, and
+keeps the dataset's checks; frames copied out with `train[indices]` do not.
 Supply the model's type map to remap each system's species names. When
 `type_map.raw` is absent, the supplied map declares the order of local IDs.
 The dataset checks dimensions when loading a set and holds at most
@@ -104,6 +107,9 @@ interval. Before each update, `fit` sets the optimizer's rate from the number of
 completed updates. A weight given as `start => limit` becomes
 `limit + (start - limit) * lr / start_lr`. Without `learning_rate`, the
 optimizer's rate is constant and pair weights use their start values.
+`stop` must not exceed `start`, which keeps the weights between their ends.
+A term that starts at zero needs labels only when a schedule raises it. Until
+then, a batch that holds only its labels gives an update with zero gradient.
 `learning_rate` may also be a number. The default optimizer is Adam at the
 schedule's start rate; an explicit optimizer keeps its other settings.
 Checkpoints store the schedule, so a resumed run continues it.

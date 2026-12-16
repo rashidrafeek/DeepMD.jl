@@ -3,10 +3,10 @@ refresh_training_data!(data) = nothing
 owned_rng(rng) = deepcopy(rng)
 owned_rng(rng::Random.TaskLocalRNG) = copy(rng)
 
-function scan_training_data(data, loss)
+function scan_training_data(data, loss, floor)
     refresh_training_data!(data)
     ctx = SHA.SHA2_256_CTX()
-    active = loss_terms(loss)
+    active = loss_terms(loss, floor)
     found = Set{Symbol}()
     eligible = Int[]
     io = IOBuffer()
@@ -23,8 +23,10 @@ function scan_training_data(data, loss)
 end
 
 """Perform additional CPU updates on an owned copy. Data supports integer indexing.
-Epochs shuffle frames with at least one active label. Ragged batches average
-each term over frames with that label.
+Epochs shuffle frames with a label of at least one active term, one whose weight is
+positive at some point of the run. Ragged batches average each term over frames with that
+label. While a schedule holds the weights of all of a batch's labels at zero, its update
+has a zero gradient.
 
 `learning_rate` (a number or an [`ExponentialDecay`](@ref)) sets the optimizer's rate
 before every update from the count of completed updates, and scales pair loss weights
@@ -38,12 +40,15 @@ function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
     batchsize > 0 || throw(ArgumentError("batchsize must be positive"))
     isempty(data) && throw(ArgumentError("empty training data"))
     check_data(initial, data)
-    identity, active, found, eligible = scan_training_data(data, loss)
-    run = deepcopy(initial)
     learning_rate === nothing || learning_rate isa Union{Real, ExponentialDecay} ||
         throw(ArgumentError("learning_rate must be a number or an ExponentialDecay"))
     learning_rate isa Real && !(isfinite(learning_rate) && learning_rate > 0) &&
         throw(ArgumentError("learning_rate must be positive"))
+    schedule = initial.optimizer_state === nothing ? learning_rate : initial.learning_rate
+    identity, active, found, eligible = scan_training_data(data, loss, ratio_floor(schedule))
+    isempty(active) && throw(ArgumentError(
+        "no loss term has a positive weight: without a decaying learning rate, pair weights keep their start values"))
+    run = deepcopy(initial)
     if run.optimizer_state === nothing
         default = learning_rate === nothing ? Optimisers.Adam(1e-3) :
             Optimisers.Adam(start_rate(learning_rate))

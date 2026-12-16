@@ -19,6 +19,13 @@ function read_system(root)
     ids = parse.(Int, split(read(joinpath(root, "type.raw"), String)))
     sets = sort(filter(p -> isdir(p) && startswith(basename(p), "set."),
                        readdir(root; join=true)))
+    # deepmd-kit's mixed_type format keeps placeholder IDs in type.raw and the species of
+    # each frame here; reading type.raw alone would train on the wrong species.
+    for set in sets
+        mixed = joinpath(set, "real_atom_types.npy")
+        isfile(mixed) && throw(ArgumentError(
+            "mixed-type data is not supported (found $mixed); convert the system to fixed types"))
+    end
     DataSystem(root, names, ids, !isfile(joinpath(root, "nopbc")), sets)
 end
 
@@ -91,6 +98,12 @@ function refresh_training_data!(data::DeepMDDataset)
     empty!(data.lru)
     return nothing
 end
+
+# A view, as for a training/validation split, is checked and refreshed as its dataset.
+# Frames copied out of a dataset (`data[1:10]`) are plain frames without a type map.
+const DatasetView = SubArray{TrainingFrame, 1, DeepMDDataset}
+check_data(run, data::DatasetView) = check_data(run, parent(data))
+refresh_training_data!(data::DatasetView) = refresh_training_data!(parent(data))
 
 function read_part(part)
     arrays = Dict{Symbol, Any}()
