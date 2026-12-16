@@ -195,11 +195,25 @@ end
     return -30 * u^2 * (u - 1)^2 / (rmax - rmin)
 end
 
+# Each atom's nearest real neighbor distance (1 × natoms), 0 without neighbors. The soft
+# minimum σ = Σ r exp(-r/α) / Σ exp(-r/α) is unchanged by subtracting it in the exponents,
+# and so does not depend on it. Without it every exponential underflows once the nearest
+# neighbor is some hundred α away (103 α in single precision), as in deepmd-kit, and the
+# atom is taken to have no neighbors: its repulsion vanishes.
+function nearest_distance(r, mask)
+    d = minimum(ifelse.(mask .> 0, r, convert(eltype(r), Inf)); dims=1)
+    return ifelse.(isfinite.(d), d, zero(eltype(r)))
+end
+ChainRulesCore.@non_differentiable nearest_distance(::Any, ::Any)
+
 # The ZBL weight w of each atom from its slots' displacements D and mask.
 function zbl_weights(m::LinearModel, D, mask)
     rmin, rmax, α = map(eltype(D), m.zbl)
     r = dropdims(slot_distances(D, reshape(mask, 1, size(mask)...)); dims=1)
-    ex = exp.(-r ./ α) .* mask
+    # Padding has distance 1, which may lie far below the nearest neighbor: its exponent is
+    # set to 0 before its weight is, as exp would overflow.
+    gap = (r .- nearest_distance(r, mask)) .* mask
+    ex = exp.(.-gap ./ α) .* mask
     den = vec(sum(ex; dims=1))
     σ = vec(sum(r .* ex; dims=1)) ./ ifelse.(den .> 0, den, one.(den))
     return ifelse.(den .> 0, zbl_switch.(σ, rmin, rmax), zero.(σ))
@@ -209,26 +223,32 @@ function zbl_weights_pullback(m::LinearModel, D::Array{T, 3}, mask) where {T}
     rmin, rmax, α = T.(m.zbl)
     nnei, nat = size(D, 2), size(D, 3)
     r = zeros(T, nnei, nat)
-    w, dw, σs, dens = zeros(T, nat), zeros(T, nat), zeros(T, nat), zeros(T, nat)
+    w, dw, σs, dens, nearest = zeros(T, nat), zeros(T, nat), zeros(T, nat), zeros(T, nat), zeros(T, nat)
     @inbounds for i in 1:nat
-        num = den = zero(T)
+        near = T(Inf)
         for k in 1:nnei
             iszero(mask[k, i]) && continue
             r[k, i] = sqrt(D[1, k, i]^2 + D[2, k, i]^2 + D[3, k, i]^2)
-            ex = exp(-r[k, i] / α)
+            near = min(near, r[k, i])
+        end
+        isfinite(near) || continue
+        num = den = zero(T)
+        for k in 1:nnei
+            iszero(mask[k, i]) && continue
+            ex = exp(-(r[k, i] - near) / α)
             num += r[k, i] * ex
             den += ex
         end
-        den > 0 || continue
         σ = num / den
-        w[i], dw[i], σs[i], dens[i] = zbl_switch(σ, rmin, rmax), zbl_switch_derivative(σ, rmin, rmax), σ, den
+        w[i], dw[i], σs[i], dens[i], nearest[i] =
+            zbl_switch(σ, rmin, rmax), zbl_switch_derivative(σ, rmin, rmax), σ, den, near
     end
     function zbl_back(Δw)
         ΔD = zeros(T, size(D))
         @inbounds for i in 1:nat, k in 1:nnei
             (iszero(mask[k, i]) || iszero(dw[i])) && continue
-            # ∂σ/∂rₖ = exp(-rₖ/α) (1 + (σ - rₖ)/α) / Σ exp(-r/α)
-            dσ = exp(-r[k, i] / α) * (1 + (σs[i] - r[k, i]) / α) / dens[i]
+            # ∂σ/∂rₖ = eₖ (1 + (σ - rₖ)/α) / Σ e, with e = exp(-(r - nearest)/α)
+            dσ = exp(-(r[k, i] - nearest[i]) / α) * (1 + (σs[i] - r[k, i]) / α) / dens[i]
             g = Δw[i] * dw[i] * dσ / r[k, i]
             for a in 1:3
                 ΔD[a, k, i] = g * D[a, k, i]
@@ -318,6 +338,7 @@ function build_linear(data::AbstractDict, ::Type{T}; tensorflow::Bool=false) whe
             throw(ArgumentError("a DP+ZBL model must hold a standard model and a pair table"))
         zbl = (Float64(data["sw_rmin"]), Float64(data["sw_rmax"]), Float64(something(data["smin_alpha"], 0.1)))
         zbl[2] > zbl[1] || throw(ArgumentError("sw_rmax must be greater than sw_rmin"))
+        isfinite(zbl[3]) && zbl[3] > 0 || throw(ArgumentError("smin_alpha must be positive"))
         # deepmd-kit takes the list with more slots, the pair table's if they have as many.
         weight_slots = length(slots[2]) >= length(slots[1]) ? 2 : 1
     else

@@ -32,6 +32,13 @@ none (molecules, clusters). For a surface slab, make the cell periodic in all th
 directions and leave a vacuum gap, larger than the model's cutoff, between the slab and
 its images.
 
+## "atoms i and j coincide"
+
+Two atoms are at the same position, directly or through a periodic image: the same atom
+listed twice, or a cell edge that puts an atom on top of another's image. The energy has no
+value there, so the structure is rejected. The numbers are the atoms' positions in the
+input.
+
 ## "descriptor ... is not supported yet" and similar
 
 The model uses a descriptor or option that DeepMDMolly doesn't implement, such as DPA-4.

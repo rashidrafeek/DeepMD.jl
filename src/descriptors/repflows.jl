@@ -267,6 +267,9 @@ function build_repflows(args::AbstractDict, vars::AbstractDict, ntypes::Integer,
                              Float64(protection), Bool(args["use_exp_switch"]), Bool(args["edge_init_use_dist"]),
                              excluded, act, edge_embd, angle_embd, first.(built))
     (b.a_rcut <= b.rcut && b.a_sel <= b.nnei) || throw(ArgumentError("the angle neighbors must be among the edges'"))
+    # The exponential switch divides by the smoothing radius.
+    b.exp_switch && !(b.rcut_smth > 0 && b.a_rcut_smth > 0) &&
+        throw(ArgumentError("use_exp_switch needs positive e_rcut_smth and a_rcut_smth"))
     st = (; davg=Array{T, 3}(vars["@variables"]["davg"]), dstd=Array{T, 3}(vars["@variables"]["dstd"]))
     size(st.davg) == (4, b.nnei, ntypes) || throw(ArgumentError("unexpected repflow davg shape $(size(st.davg))"))
     return b, (; edge_embd=edge_ps, angle_embd=angle_ps, layers=last.(built)), st

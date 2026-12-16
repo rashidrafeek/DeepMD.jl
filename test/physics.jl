@@ -130,6 +130,21 @@ end
     @test_throws "singular" evaluate(x, [1.0 0 1; 0 1 0; 0 0 0], types, pot)
     @test_throws DimensionMismatch evaluate(x[1:2, :], cell, types, pot)
     @test_throws DimensionMismatch evaluate(x, cell[1:2, :], types, pot)
+    # Atoms at the same position, directly or through a periodic image, have no inverse
+    # distance: an error naming them, not NaN energies and forces.
+    box = [12.0 0 0; 0 12.0 0; 0 0 12.0]
+    @test_throws "atoms 1 and 2 coincide" evaluate(zeros(3, 2), nothing, [1, 2], pot)
+    @test_throws "atoms 1 and 3 coincide" evaluate([1.0 3.0 13.0; 0 0 0; 0 0 0], box, [1, 2, 1], pot)
+    single = DeepPotential(model_path("se_e2_a"); precision=Float32)
+    @test_throws "coincide" evaluate([0.0 1e-30; 0 0; 0 0], nothing, [1, 2], single)
+    @test isfinite(evaluate([0.0 1e-30; 0 0; 0 0], nothing, [1, 2], pot).energy)
+    @test isfinite(evaluate(zeros(3, 1), box, [1], pot).energy)
+    # Atoms of an excluded pair (C–C here) do not interact, and may coincide.
+    excluding = DeepPotential(model_path("se_e2_a_exclude"))
+    apart = evaluate([0.0 9.0; 0 0; 0 0], nothing, [3, 3], excluding)
+    together = evaluate(zeros(3, 2), nothing, [3, 3], excluding)
+    @test together.energy == apart.energy
+    @test all(iszero, together.forces)
     # Model files: a missing one, PyTorch and text graphs, unknown extensions, and files
     # that are not deepmd-kit's.
     dir = mktempdir()
@@ -142,6 +157,98 @@ end
     end
     h5open(f -> f["data"] = [1.0], joinpath(dir, "other.dp"), "w")
     @test_throws "no model description" DeepPotential(joinpath(dir, "other.dp"))
+end
+
+# The DP+ZBL weight is a switch of the soft minimum σ of an atom's neighbor distances,
+# Σ r exp(-r/α) / Σ exp(-r/α). Taken literally (as deepmd-kit does) every exponential
+# underflows for a small α, the atom counts as having no neighbors, and the repulsion is
+# dropped: here below sw_rmin = 1 Å, where the model is the pair table alone.
+@testset "DP+ZBL: soft minimum with a small α, $T" for T in (Float32, Float64)
+    tree = read_dp(model_path("dpa1_zbl"))
+    @test tree["model"]["smin_alpha"] == 0.1
+    with_alpha(α) = DeepPotential(merge(tree, Dict("model" => merge(tree["model"], Dict("smin_alpha" => α))));
+                                  precision=T)
+    rtol = T == Float32 ? 1e-5 : 1e-12
+    # One neighbor at 0.9 Å: σ = 0.9 Å whatever α is.
+    pair, pair_types = [0.0 0.9; 0 0; 0 0], [1, 2]
+    reference = evaluate(pair, nothing, pair_types, with_alpha(0.1))
+    @test abs(reference.forces[1, 1]) > 1
+    for α in (0.005, 0.001)
+        result = evaluate(pair, nothing, pair_types, with_alpha(α))
+        @test result.energy ≈ reference.energy rtol = rtol
+        @test result.forces ≈ reference.forces rtol = rtol
+    end
+    # In the switching interval (1 to 1.6 Å), with two neighbors of similar weight, one of
+    # no weight and an atom without neighbors: forces are the energy's derivatives, and the
+    # hand-written and generic weights agree.
+    x = [0.0 1.2 0.0 -1.5 30.0; 0.0 0.0 1.2004 0.0 0.0; 0.0 0.0 0.0 0.0 0.0]
+    types = [1, 2, 2, 3, 1]
+    pot = with_alpha(0.001)
+    model, ps, st = pot.model, pot.ps, pot.st
+    nb, order, ctx = DeepMDMolly.prepare(pot, x, nothing, types)
+    s = model.slots[model.weight_slots]
+    w, _ = DeepMDMolly.zbl_weights_pullback(model, nb.D[:, s, :], ctx.mask[s, :])
+    @test w ≈ DeepMDMolly.zbl_weights(model, nb.D[:, s, :], ctx.mask[s, :]) rtol = rtol
+    @test 0.05 < w[order.iperm[1]] < 0.95
+    @test w[order.iperm[5]] == 0
+    e, back = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
+    G = back(ones(T, length(e)))
+    Gz = only(Zygote.gradient(D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
+    @test all(isfinite, G)
+    @test G ≈ Gz rtol = T == Float32 ? 1e-3 : 1e-9
+    if T == Float64
+        forces = evaluate(x, nothing, types, pot).forces
+        h = 1e-6
+        for (a, i) in ((1, 1), (2, 3), (1, 2))
+            step = zeros(size(x))
+            step[a, i] = h
+            numeric = -(energy_at(pot, x .+ step, nothing, types) - energy_at(pot, x .- step, nothing, types)) / 2h
+            @test forces[a, i] ≈ numeric rtol = 1e-5
+        end
+    end
+    @test_throws "smin_alpha" with_alpha(0.0)
+end
+
+# deepmd-kit's exponential switch w = exp(-e) with e = exp(20 (r - rmin) / rmin) has the
+# derivative -(20 / rmin) w e. e overflows past r = 5.4 rmin in single precision (36 rmin in
+# double), where w is 0 and the product would be NaN.
+@testset "exponential switch past its overflow, $T" for T in (Float32, Float64)
+    rmin, rmax = 0.5, 4.0
+    a = big(20) / big(T(rmin))
+    for r in T.(0.05:0.05:3.95)
+        w, dw = DeepMDMolly.switch_weight_and_derivative(r, rmin, rmax, true)
+        @test w == DeepMDMolly.exp_switch_weight(r, rmin, rmax)
+        e = exp(a * (big(r) - big(T(rmin))))
+        @test isfinite(dw)
+        @test dw ≈ T(-a * e * exp(-e)) rtol = (T == Float32 ? 1e-3 : 1e-10) atol = 100 * floatmin(T)
+    end
+    @test last(DeepMDMolly.switch_weight_and_derivative(T(2.8), rmin, rmax, true)) == 0
+    # A small rmin overflows in double precision as well.
+    @test last(DeepMDMolly.switch_weight_and_derivative(T(3.9), 0.1, rmax, true)) == 0
+end
+
+# DPA-3 with the exponential switch and a smoothing radius far below deepmd-kit's advice
+# (0.5 Å for a 4 Å cutoff): the atoms no longer see each other at 2.8 Å, and the forces
+# are zero, not NaN.
+@testset "DPA-3: exponential switch with a small smoothing radius" begin
+    tree = read_dp(model_path("dpa3"))
+    args = tree["model"]["descriptor"]["repflow_args"]
+    @test !args["use_exp_switch"] && args["e_rcut_smth"] == 0.5
+    with_args(changes...) = merge(tree, Dict("model" => merge(tree["model"], Dict("descriptor" =>
+        merge(tree["model"]["descriptor"], Dict("repflow_args" => merge(args, Dict(changes...))))))))
+    switched = with_args("use_exp_switch" => true)
+    types = [1, 2]
+    double = DeepPotential(switched)
+    for T in (Float32, Float64), r in (0.52, 2.8)
+        x = [0.0 r; 0 0; 0 0]
+        result = evaluate(x, nothing, types, DeepPotential(switched; precision=T))
+        @test all(isfinite, result.forces) && all(isfinite, result.virial)
+        h = 1e-5
+        numeric = (energy_at(double, x .- [h 0; 0 0; 0 0], nothing, types) -
+                   energy_at(double, x .+ [h 0; 0 0; 0 0], nothing, types)) / 2h
+        @test result.forces[1, 1] ≈ numeric rtol = (T == Float32 ? 1e-3 : 1e-6) atol = 1e-6
+    end
+    @test_throws "use_exp_switch" DeepPotential(with_args("use_exp_switch" => true, "e_rcut_smth" => 0.0))
 end
 
 # Every part of a linear model receives the same frame parameters, so parts that take

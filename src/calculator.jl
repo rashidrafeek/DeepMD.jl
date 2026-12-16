@@ -194,7 +194,8 @@ function prepare(pot::DeepPotential, x::AbstractMatrix, cell, types::AbstractVec
     specs = neighbor_specs(pot.model)
     nb = lock(pot.cache.lock) do
         xu, cand = current_neighbors!(pot.cache, x, cell, cutoff(pot), pot.skin)
-        exclude_pairs!(pad_neighbors(float_type(pot), specs, xu, cell, cand, order), order, pot.model.pair_excluded)
+        check_distances(exclude_pairs!(pad_neighbors(float_type(pot), specs, xu, cell, cand, order), order,
+                                       pot.model.pair_excluded), order)
     end
     # Empty slots of mixed-type neighbor lists take the type of the first atom, as in
     # deepmd-kit, where they point at atom 0 (DPA-1 uses their type embedding).

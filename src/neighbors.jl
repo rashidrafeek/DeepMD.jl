@@ -401,3 +401,22 @@ function exclude_pairs!(nb::PaddedNeighbors, order::AtomOrder, excluded::Abstrac
     end
     return nb
 end
+
+"""
+    check_distances(nb, order) -> nb
+
+Throw for a real neighbor at zero distance: atoms at the same position, directly or through
+a periodic image. Inverse distances are undefined there, and the energy, forces and virial
+would all be NaN. Excluded pairs are padding by now and may coincide.
+"""
+function check_distances(nb::PaddedNeighbors, order::AtomOrder)
+    D = nb.D
+    @inbounds for s in axes(D, 3), k in axes(D, 2)
+        iszero(nb.mask[k, s]) && continue
+        # The squared distance as the model computes it, which underflows before D does.
+        D[1, k, s]^2 + D[2, k, s]^2 + D[3, k, s]^2 > 0 && continue
+        i, j = order.perm[s], order.perm[nb.index[k, s]]
+        throw(ArgumentError("atoms $i and $j coincide (at zero distance, counting periodic images)"))
+    end
+    return nb
+end

@@ -84,9 +84,11 @@ end
 @inline function switch_weight_and_derivative(r::T, rmin, rmax, exp_switch::Bool) where {T}
     exp_switch || return smooth_weight_and_derivative(r, rmin, rmax)
     a = T(20) / T(rmin)
-    e = exp(a * (clamp(r, zero(T), T(rmax)) - T(rmin)))
-    w = exp(-e)
-    return w, 0 < r < T(rmax) ? -w * e * a : zero(T)
+    x = a * (clamp(r, zero(T), T(rmax)) - T(rmin))
+    e = exp(x)
+    # dw/dr = -a w e, with w e computed as exp(x - e): where e overflows (in single
+    # precision past r = 5.4 rmin) that is 0, while the product is 0 × Inf.
+    return exp(-e), 0 < r < T(rmax) ? -a * exp(x - e) : zero(T)
 end
 
 """
