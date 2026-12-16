@@ -92,7 +92,9 @@ struct ExponentialDecay
         if decay_steps >= steps
             decay_steps = steps ÷ 10 > 100 ? 100 : steps ÷ 100 + 1
         end
-        rate = exp(log(max(stop, 1e-10) / start) / (steps / decay_steps))
+        # deepmd-kit raises stop to 1e-10 here, to avoid log(0). Not above start, which
+        # would make the rate grow.
+        rate = exp(log(max(stop, min(1e-10, start)) / start) / (steps / decay_steps))
         new(start, stop, decay_steps, rate, smooth)
     end
 end
@@ -105,8 +107,9 @@ end
 learning_rate(rate::Real, step::Integer) = Float64(rate)
 start_rate(s::ExponentialDecay) = s.start
 start_rate(rate::Real) = Float64(rate)
-# The smallest `lr / start_lr` of a run: 1 for a fixed rate.
-ratio_floor(s::ExponentialDecay) = s.stop / s.start
+# The smallest `lr / start_lr` of a run: 1 for a fixed rate. A decaying schedule continues
+# past `steps` until it reaches `stop`.
+ratio_floor(s::ExponentialDecay) = s.decay_rate < 1 ? s.stop / s.start : 1.0
 ratio_floor(rate) = 1.0
 
 mutable struct TrainingRun
@@ -208,6 +211,15 @@ function frame_gradient(run, frame, weights; intensive=true)
     return component_errors(pred, frame; intensive), restore_gradient(run.ps, raw, c)
 end
 
+# Each term's weight per labeled frame of the batch, 0 for a term without labels.
+function batch_weights(frames, loss::EFLoss, ratio)
+    frames = as_frames(frames)
+    counts = (; (key => count(f -> getproperty(f, key) !== nothing, frames)
+                  for key in (:energy, :forces, :virial))...)
+    w = loss_weights(loss, ratio)
+    return (; (key => (counts[key] == 0 ? 0.0 : w[key] / counts[key]) for key in keys(counts))...)
+end
+
 as_frames(frame::TrainingFrame) = [frame]
 as_frames(frames) = frames
 check_data(run, data) = nothing
@@ -221,12 +233,9 @@ function loss_and_gradient(run::TrainingRun, batch, loss::EFLoss=run.loss; ratio
     check_data(run, batch)
     frames = as_frames(batch)
     isempty(frames) && throw(ArgumentError("empty batch"))
-    counts = (; (key => count(f -> getproperty(f, key) !== nothing, frames)
-                  for key in (:energy, :forces, :virial))...)
-    w = loss_weights(loss, ratio)
-    weights = (; (key => (counts[key] == 0 ? 0.0 : w[key] / counts[key])
-                   for key in keys(counts))...)
-    any(key -> counts[key] > 0, loss_terms(loss)) || throw(ArgumentError("batch lacks active labels"))
+    any(key -> any(f -> getproperty(f, key) !== nothing, frames), loss_terms(loss)) ||
+        throw(ArgumentError("batch lacks active labels"))
+    weights = batch_weights(frames, loss, ratio)
     gradient = tree_map(zero, run.ps)
     value = 0.0
     # Only labels of terms that a schedule has yet to switch on.

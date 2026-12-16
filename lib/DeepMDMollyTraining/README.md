@@ -109,7 +109,9 @@ completed updates. A weight given as `start => limit` becomes
 optimizer's rate is constant and pair weights use their start values.
 `stop` must not exceed `start`, which keeps the weights between their ends.
 A term that starts at zero needs labels only when a schedule raises it. Until
-then, a batch that holds only its labels gives an update with zero gradient.
+then, a batch that holds only its labels is skipped: it counts as an update for
+the step count, schedule and sampling, but leaves the parameters and the
+optimizer state unchanged.
 `learning_rate` may also be a number. The default optimizer is Adam at the
 schedule's start rate; an explicit optimizer keeps its other settings.
 Checkpoints store the schedule, so a resumed run continues it.

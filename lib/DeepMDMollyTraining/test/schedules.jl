@@ -26,6 +26,13 @@
     # A growing rate would extrapolate pair weights below zero (here to energy = -17.8).
     @test_throws "stop must not exceed start" ExponentialDecay(start=1e-3, stop=1e-2, steps=100)
     @test Training.learning_rate(ExponentialDecay(start=1e-3, stop=1e-3, steps=100), 50) == 1e-3
+    # deepmd-kit raises stop to 1e-10 to take its logarithm; never above start.
+    tiny = ExponentialDecay(start=1e-11, stop=0.0, steps=10, decay_steps=2)
+    @test all(Training.learning_rate(tiny, step) == 1e-11 for step in 0:20)
+    @test Training.ratio_floor(tiny) == 1
+    to_zero = ExponentialDecay(start=1e-3, stop=0.0, steps=10, decay_steps=2)
+    @test Training.learning_rate(to_zero, 10) ≈ 1e-10
+    @test Training.ratio_floor(to_zero) == 0
 
     # Pair weights interpolate by lr / start_lr; constant weights are pairs with equal ends.
     pairs = EFLoss(energy=3 => 1, forces=10 => 2, virial=0.5 => 0.1)
@@ -59,7 +66,7 @@
     @test_throws "positive weight" fit(initial, [energy]; steps=1, loss=late_only)
     @test_throws "positive weight" fit(initial, [energy]; steps=1, loss=late_only, learning_rate=1e-4)
     # Under a schedule its frames are sampled from the start. Until the first decay their
-    # batches have a zero loss and gradient, whatever the shuffle.
+    # batches are skipped, whatever the shuffle: loss 0, parameters unchanged.
     staircase = ExponentialDecay(start=1e-4, stop=1e-6, steps=8, decay_steps=2)
     waiting = fit(initial, [energy]; steps=2, loss=late_only, learning_rate=staircase)
     @test [h.loss for h in waiting.history] == [0, 0]
@@ -71,6 +78,22 @@
         @test count(iszero, losses[1:2]) == 1
         @test all(>(0), losses[3:4])
     end
+    # Skipped as well after an update, when Adam's momentum would still move the parameters.
+    forces_first = Bool[]
+    for seed in 1:6
+        run1 = fit(initial, [energy, forces]; steps=1, loss=late, learning_rate=staircase, rng=Xoshiro(seed))
+        run2 = fit(run1, [energy, forces]; steps=1)
+        push!(forces_first, run1.history[end].loss > 0)
+        if forces_first[end]
+            @test run2.history[end] == (; step=2, loss=0.0)
+            @test run2.ps == run1.ps
+            @test fit(run2, [energy, forces]; steps=1).ps != run2.ps
+        else
+            @test run1.ps == initial.ps
+            @test run2.ps != run1.ps
+        end
+    end
+    @test any(forces_first) && !all(forces_first)
     value, gradient = loss_and_gradient(initial, energy, late_only)
     @test value == 0 && iszero(gradient.fitting.nets[1][1].weight)
     @test_throws ArgumentError loss_and_gradient(initial, forces, late_only)
