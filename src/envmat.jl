@@ -36,10 +36,17 @@ end
 deepmd-kit's exponential switch (`use_exp_switch`): `exp(-exp(20 (r - rmin) / rmin))`,
 with `r` clamped to `[0, rmax]`. It is small but not zero at `rmax`.
 """
-@inline function exp_switch_weight(r::T, rmin, rmax) where {T}
-    d = clamp(r, zero(T), T(rmax))
-    return exp(-exp(T(20) / T(rmin) * (d - T(rmin))))
+@inline exp_switch_weight(r, rmin, rmax) = exp(-exp(exp_switch_exponent(r, rmin, rmax)))
+
+# The inner exponent 20 (r - rmin) / rmin, at most log(1000). Past that the weight is
+# exp(-1000) or less, which is 0 in single and double precision, so the cap changes no
+# value. Without it the inner exp overflows (in single precision past r = 5.4 rmin, inside
+# the cutoff for a small rmin), and the derivative any AD takes, -a w e, is 0 × Inf = NaN.
+@inline function exp_switch_exponent(r::T, rmin, rmax) where {T}
+    x = T(20) / T(rmin) * (clamp(r, zero(T), T(rmax)) - T(rmin))
+    return min(x, T(EXP_SWITCH_CAP))
 end
+const EXP_SWITCH_CAP = log(1000.0)
 
 switch_weight(r, rmin, rmax, exp_switch::Bool) =
     exp_switch ? exp_switch_weight(r, rmin, rmax) : smooth_weight(r, rmin, rmax)
@@ -84,11 +91,9 @@ end
 @inline function switch_weight_and_derivative(r::T, rmin, rmax, exp_switch::Bool) where {T}
     exp_switch || return smooth_weight_and_derivative(r, rmin, rmax)
     a = T(20) / T(rmin)
-    x = a * (clamp(r, zero(T), T(rmax)) - T(rmin))
-    e = exp(x)
-    # dw/dr = -a w e, with w e computed as exp(x - e): where e overflows (in single
-    # precision past r = 5.4 rmin) that is 0, while the product is 0 × Inf.
-    return exp(-e), 0 < r < T(rmax) ? -a * exp(x - e) : zero(T)
+    e = exp(exp_switch_exponent(r, rmin, rmax))
+    w = exp(-e)
+    return w, 0 < r < T(rmax) ? -a * w * e : zero(T)
 end
 
 """

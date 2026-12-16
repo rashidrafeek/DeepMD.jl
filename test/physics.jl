@@ -211,7 +211,8 @@ end
 
 # deepmd-kit's exponential switch w = exp(-e) with e = exp(20 (r - rmin) / rmin) has the
 # derivative -(20 / rmin) w e. e overflows past r = 5.4 rmin in single precision (36 rmin in
-# double), where w is 0 and the product would be NaN.
+# double), where w is 0 and the product would be NaN: in the hand-written derivatives and in
+# those Zygote and ForwardDiff take of the generic code.
 @testset "exponential switch past its overflow, $T" for T in (Float32, Float64)
     rmin, rmax = 0.5, 4.0
     a = big(20) / big(T(rmin))
@@ -225,6 +226,26 @@ end
     @test last(DeepMDMolly.switch_weight_and_derivative(T(2.8), rmin, rmax, true)) == 0
     # A small rmin overflows in double precision as well.
     @test last(DeepMDMolly.switch_weight_and_derivative(T(3.9), 0.1, rmax, true)) == 0
+
+    # One atom with a neighbor at each distance, in a direction off the axes.
+    rs = T.(0.05:0.05:3.95)
+    D = reshape(T[0.48, 0.6, 0.64] .* rs', 3, :, 1)
+    mask = ones(T, length(rs), 1)
+    ΔR = T.(reshape(sin.(1:4length(rs)), 4, :, 1))
+    env(D) = sum(ΔR .* DeepMDMolly.env_matrix(D, mask, rmin, rmax; exp_switch=true))
+    hand = DeepMDMolly.env_matrix_pullback(ΔR, D, mask, rmin, rmax; exp_switch=true)
+    tol = T == Float32 ? 1e-4 : 1e-12
+    for g in (only(Zygote.gradient(env, D)), DeepMDMolly.ForwardDiff.gradient(env, D))
+        @test all(isfinite, g)
+        @test g ≈ hand rtol = tol
+    end
+    Δsw = T.(reshape(cos.(1:length(rs)), :, 1))
+    sw(D) = sum(Δsw .* DeepMDMolly.switch_weights(D, mask, rmin, rmax; exp_switch=true))
+    hand = DeepMDMolly.switch_pullback!(zero(D), Δsw, D, mask, rmin, rmax; exp_switch=true)
+    for g in (only(Zygote.gradient(sw, D)), DeepMDMolly.ForwardDiff.gradient(sw, D))
+        @test all(isfinite, g)
+        @test g ≈ hand rtol = tol
+    end
 end
 
 # DPA-3 with the exponential switch and a smoothing radius far below deepmd-kit's advice
@@ -247,6 +268,11 @@ end
         numeric = (energy_at(double, x .- [h 0; 0 0; 0 0], nothing, types) -
                    energy_at(double, x .+ [h 0; 0 0; 0 0], nothing, types)) / 2h
         @test result.forces[1, 1] ≈ numeric rtol = (T == Float32 ? 1e-3 : 1e-6) atol = 1e-6
+        if EXTENDED   # Zygote takes about 2 minutes to compile DPA-3.
+            generic = evaluate(x, nothing, types, DeepPotential(switched; precision=T, backend=AutoZygote()))
+            @test generic.forces ≈ result.forces rtol = (T == Float32 ? 1e-4 : 1e-10) atol = 1e-6
+            @test generic.virial ≈ result.virial rtol = (T == Float32 ? 1e-4 : 1e-10) atol = 1e-6
+        end
     end
     @test_throws "use_exp_switch" DeepPotential(with_args("use_exp_switch" => true, "e_rcut_smth" => 0.0))
 end
