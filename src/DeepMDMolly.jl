@@ -7,7 +7,7 @@ AtomsCalculators and Molly.
 """
 module DeepMDMolly
 
-using LinearAlgebra: BLAS, cross, det, dot, norm
+using LinearAlgebra: Adjoint, BLAS, Transpose, cross, det, dot, mul!, norm
 using Random: AbstractRNG, Xoshiro
 using StaticArrays: SMatrix, SVector
 using Unitful: @u_str, ustrip
@@ -37,6 +37,7 @@ include("io/dpfile.jl")
 include("io/tfgraph.jl")
 include("device.jl")
 include("nn/activations.jl")
+include("nn/dual.jl")
 include("nn/layers.jl")
 include("nn/tabulated.jl")
 include("nn/econf.jl")

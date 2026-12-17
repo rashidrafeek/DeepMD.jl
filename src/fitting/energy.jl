@@ -107,13 +107,13 @@ end
 
 # Zygote's version of the above spends far more time on bookkeeping than in the small
 # fitting networks.
-function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::AbstractMatrix{<:CPUFloat}, ctx, nets_ps)
+function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::AbstractMatrix{<:RuleFloat}, ctx, nets_ps)
     e, back = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, nets_ps, nothing)
     return e, Δ -> back(Δ)[1:5]
 end
 
 function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc::AbstractMatrix{T}, ctx,
-                              nets_ps, extra) where {T <: CPUFloat}
+                              nets_ps, extra) where {T <: RuleFloat}
     e = zeros_like(desc, T, size(desc, 2))
     saved = map(fitting_blocks(f, ctx)) do (t, atoms)
         y, back = net_with_pullback(f.nets[t], network_input(desc, extra, atoms), nets_ps[t])

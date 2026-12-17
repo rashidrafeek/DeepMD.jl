@@ -123,3 +123,30 @@ parameter_sum(x) = sum(parameter_sum, x)
         end
     end
 end
+
+# The products that the hand-written derivatives take at dual-number displacements (one BLAS
+# call on the arrays' memory) against Julia's generic products of dual numbers.
+@testset "dual-number products, $V" for V in (Float64, Float32)
+    rng = Xoshiro(7)
+    dual(dims...) = ForwardDiff.Dual{TrainingGradientTag}.(randn(rng, V, dims...), randn(rng, V, dims...))
+    plain(dims...) = randn(rng, V, dims...)
+    bt = DeepMDMolly.batched_transpose
+    matrices = [(plain(5, 3), dual(3, 7)), (plain(3, 5)', dual(3, 7)), (dual(5, 3), plain(3, 7)),
+             (dual(5, 3), plain(7, 3)'), (dual(5, 3), dual(7, 3)'), (dual(5, 3), dual(3, 7)),
+             (dual(3, 5)', dual(3, 7)), (plain(5, 3), plain(3, 7))]
+    batched = [(dual(5, 3, 4), bt(dual(7, 3, 4))), (dual(5, 3, 4), dual(3, 7, 4)),
+               (bt(dual(3, 5, 4)), dual(3, 7, 4)), (dual(5, 3, 4), plain(3, 7, 4)),
+               (plain(5, 3, 4), dual(3, 7, 4)), (bt(plain(3, 5, 4)), dual(3, 7, 4)),
+               (dual(5, 3, 4), dual(3, 7, 1))]
+    tol = 10eps(V)
+    for (product, reference, cases) in ((DeepMDMolly.mm, *, matrices),
+                                        (DeepMDMolly.bmm, DeepMDMolly.batched_mul, batched))
+        for (A, B) in cases
+            C, R = product(A, B), reference(A, B)
+            @test typeof(C) == typeof(R)
+            @test ForwardDiff.value.(C) ≈ ForwardDiff.value.(R) rtol=tol
+            eltype(R) <: ForwardDiff.Dual &&
+                @test ForwardDiff.partials.(C, 1) ≈ ForwardDiff.partials.(R, 1) rtol=tol
+        end
+    end
+end

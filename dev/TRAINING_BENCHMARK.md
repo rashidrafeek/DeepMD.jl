@@ -12,6 +12,10 @@ Both implementations train with the archived deepmd-kit recipe, and all
 checkpoints are scored by the same Julia `metrics` on the full validation set.
 Julia matches deepmd-kit's accuracy and learning curve. deepmd-kit is about
 1.4 times faster per update on one CPU thread and uses about a third of the memory.
+These timings predate the dual-number products described under
+[Profile and dual-number products](#profile-and-dual-number-products), which made
+Julia's updates about 1.7 times faster in a paired comparison; the idle-machine
+comparison with deepmd-kit has not been rerun.
 
 ## Matched deepmd-kit recipe
 
@@ -140,17 +144,50 @@ Warm throughput divides the 2,159 updates after the first by their
 cumulative `fit` time. It includes the dataset checks at each chunk and
 excludes held-out evaluation and export.
 
-### Next performance step
+### Profile and dual-number products
 
-Profile the CPU path first. The matched-recipe timing above measured about
-25 updates/s against deepmd-kit's 36 on this 64-atom system, and a first update
-of 43 seconds. Profile
-warm geometry preparation, mixed differentiation and allocations separately
-from the first call, then repeat at a larger atom count. Benchmark a compiled
-backend if mixed differentiation dominates on representative workloads.
-Compare it at matched optimization settings and validation error using the
-same splits. The archived deepmd-kit recipe provides an accuracy reference
-at a different update budget and with different schedules.
+Each update differentiates the energy twice: with respect to the displacements
+for the forces (pass 1), then with respect to the parameters at dual-number
+displacements whose partial carries the force and virial residuals (pass 2).
+Warm timings of the matched recipe at aa87b68, one frame of 64 atoms and the
+same frame replicated to 512 atoms, ms and MiB allocated per call:
+
+| Stage | 64 atoms | 512 atoms |
+|---|---:|---:|
+| Geometry preparation | 0.22 / 0.3 | 1.2 / 2.2 |
+| Pass 1 | 4.0 / 7.3 | 21 / 58 |
+| Pass 2 | 44 / 33 | 223 / 247 |
+| Whole frame gradient | 43 / 42 | 328 / 318 |
+| Adam update | 0.23 / 0.06 | 0.24 / 0.06 |
+
+Pass 2 took about 90% of each update. The hand-written derivatives accepted
+only real arrays, so Zygote differentiated the generic code on dual numbers:
+matrix products in generic loops, indexing pullbacks that fill whole arrays,
+and about half of the time in allocation. The same parameter gradient of the
+energy alone, through the hand-written derivatives, took 4.3 ms.
+
+The dense layer, se_e2_a and energy fitting derivatives now also take arrays
+of dual numbers with one partial. Their products are single BLAS calls on the
+arrays' memory, read as real arrays with each element's value and partial in
+adjacent rows (`mm` and `bmm` in `src/nn/dual.jl`). Pass 2's gradients agree
+with the generic code's to 2e-15 (Float64) and 8e-7 (Float32) relative.
+
+Training throughput of the matched recipe, seed 1, before and after, in
+alternating fresh processes on the same machine. The machine was busy with
+other work, so both rates are below the idle-machine 25 updates/s above:
+
+| Code | Steady updates/s | First update (s) | Peak RSS (GiB) |
+|---|---:|---:|---:|
+| aa87b68 | 12.9, 14.8 | 111, 116 | 1.35, 1.38 |
+| Dual-number products | 24.1, 22.3 | 63, 60 | 1.18, 1.17 |
+
+Pass 2 still allocates about 21 MiB per call (its arrays hold two numbers per
+element), and garbage collection takes about 28% of training time. Under WSL2,
+much of that cost is the large arrays that glibc returns to the operating system
+and the next call faults back in. Raising `MALLOC_MMAP_THRESHOLD_` and
+`MALLOC_TRIM_THRESHOLD_` shortened both passes in one test. Reusing buffers
+across updates is the next step, followed by an idle-machine rerun of the
+matched recipe against deepmd-kit.
 
 ## Reproduce
 

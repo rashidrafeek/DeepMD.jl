@@ -135,7 +135,7 @@ end
 # rrules (see `contract_pullback`; tabulated networks are fused with the contraction).
 # Zygote's generic version spends most of its time on this glue.
 function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::AbstractArray{T, 3}, ctx, eps,
-                              davg, dstd) where {T <: CPUFloat}
+                              davg, dstd) where {T <: RuleFloat}
     nnei, nat = size(D, 2), size(D, 3)
     axis = d.axis_neuron
     ng = out_dims(first(d.embeddings))
@@ -149,13 +149,13 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Abstract
     end
     Tm ./= d.original_nnei
     T1 = Tm[1:axis, :, :]
-    desc = reshape(batched_mul(T1, batched_transpose(Tm)), axis * ng, nat)
+    desc = reshape(bmm(T1, batched_transpose(Tm)), axis * ng, nat)
 
     function se_a_pullback(Δ)
         Δout = reshape(ChainRulesCore.unthunk(Δ), axis, ng, nat)
         # desc = T1 Tᵀ: ΔT = Δoutᵀ T1, plus Δout T on the first axis rows.
-        ΔT = batched_mul(batched_transpose(Δout), T1)
-        view(ΔT, 1:axis, :, :) .+= batched_mul(Δout, Tm)
+        ΔT = bmm(batched_transpose(Δout), T1)
+        view(ΔT, 1:axis, :, :) .+= bmm(Δout, Tm)
         ΔT ./= d.original_nnei
         ΔRn = zeros_like(D, T, 4, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
@@ -186,12 +186,12 @@ function contract_pullback(net, R::AbstractArray{T, 3}, ps, mask) where {T}
     g3 = reshape(g, ng, size(R, 2), size(R, 3))
     function contract_back(ΔT)
         # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.
-        Δs, Δps = back(reshape(batched_mul(ΔT, R), ng, :))
-        ΔR = batched_mul(batched_transpose(ΔT), g3)
+        Δs, Δps = back(reshape(bmm(ΔT, R), ng, :))
+        ΔR = bmm(batched_transpose(ΔT), g3)
         view(ΔR, 1, :, :) .+= reshape(Δs, size(ΔR, 2), size(ΔR, 3))
         return ΔR, Δps
     end
-    return batched_mul(g3, batched_transpose(R)), contract_back
+    return bmm(g3, batched_transpose(R)), contract_back
 end
 
 # The neighbor count that T is divided by. read_pb records `original_sel` for TensorFlow

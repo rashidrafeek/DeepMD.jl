@@ -53,8 +53,6 @@ end
 
 # CPU arrays: in-place passes after the matrix product, which with the rrule below save
 # most of the allocations and memory traffic of the generic version.
-const CPUFloat = Union{Float32, Float64}
-
 layer_forward(l::DPLayer, x::Matrix{T}, ps) where {T <: CPUFloat} = first(fused_layer(l, x, ps, false))
 
 """
@@ -65,7 +63,7 @@ pre-activation, which the pullback needs (`z === a` when the activation's deriva
 follows from its output).
 """
 function fused_layer(l::DPLayer, x::Matrix{T}, ps, keep::Bool) where {T}
-    a = ps.weight * x
+    a = mm(ps.weight, x)
     l.use_bias && (a .+= ps.bias)
     f = l.activation
     z = keep && !output_derivative(f) ? copy(a) : a
@@ -124,6 +122,13 @@ function activate!(f::SiLUT, y::Array{T}) where {T <: CPUFloat}
     return y
 end
 activate!(::typeof(identity), y::Array) = y
+function activate!(::typeof(tanh), y::Array{D}) where {D <: DualFloat}
+    @inbounds for i in eachindex(y)
+        v = simd_tanh(ForwardDiff.value(y[i]))
+        y[i] = make_dual(D, v, (1 - v^2) * ForwardDiff.partials(y[i], 1))
+    end
+    return y
+end
 function activate!(::typeof(tanh), y::Array{T}) where {T <: CPUFloat}
     @inbounds @simd for i in eachindex(y)
         y[i] = simd_tanh(y[i])
@@ -131,19 +136,19 @@ function activate!(::typeof(tanh), y::Array{T}) where {T <: CPUFloat}
     return y
 end
 
-function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMatrix{T}, ps) where {T <: CPUFloat}
+function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMatrix{T}, ps) where {T <: RuleFloat}
     y, a, z = fused_layer(l, x, ps, true)
     function layer_pullback(Δ)
         Δy = ChainRulesCore.unthunk(Δ)
         f = l.activation
         Δz = l.use_timestep ? (@. Δy * ps.idt * activation_derivative(f, z, a)) :
                               (@. Δy * activation_derivative(f, z, a))
-        Δx = ps.weight' * Δz
+        Δx = mm(ps.weight', Δz)
         mode, n_in = residual_mode(l), l.in_dims
         mode == 1 && (Δx .+= Δy)
         mode == 2 && (Δx .+= view(Δy, 1:n_in, :) .+ view(Δy, (n_in + 1):(2n_in), :))
         # Forces need only Δx; the parameter gradient is built only if requested.
-        Δps = ChainRulesCore.@thunk (; weight=Δz * x',
+        Δps = ChainRulesCore.@thunk (; weight=mm(Δz, x'),
                                        bias=l.use_bias ? vec(sum(Δz; dims=2)) : T[],
                                        idt=l.use_timestep ? vec(sum(Δy .* a; dims=2)) : T[])
         return ChainRulesCore.NoTangent(), ChainRulesCore.NoTangent(), Δx, Δps
@@ -180,7 +185,7 @@ max_width(net::DPNet) = maximum(l.out_dims for l in net.layers)
 The network output and a pullback `Δy -> (Δx, Δps)` composed from the layers' rrules,
 with `Δps` a thunk. Used by hand-written descriptor derivatives.
 """
-function net_with_pullback(net::DPNet, x::AbstractMatrix{<:CPUFloat}, ps)
+function net_with_pullback(net::DPNet, x::AbstractMatrix{<:RuleFloat}, ps)
     pullbacks = Any[]
     y = x
     for (l, p) in zip(net.layers, ps)
