@@ -60,7 +60,10 @@ const GPU_MODELS = [SUPPORTED_MODELS; PARAMETER_MODELS; CHARGE_SPIN_MODELS]
     # Single precision against the double-precision references, as in the CPU tests.
     @testset "single precision: $name" for name in GPU_MODELS
         pot = DeepPotential(model_path(name); precision=Float32, device=CuArray)
-        tol = startswith(name, "dpa2") ? 3e-3 : 1e-4
+        # The dpa2 fixture models are ill-conditioned (see test/fixtures.jl): rounding the
+        # coordinates of dense_overflow to single precision alone moves its forces by 3e-3
+        # of their scale, and the GPU's summation order adds about 1% to that.
+        tol = startswith(name, "dpa2") ? 4e-3 : 1e-4
         @testset "$config" for config in fixture_configs()
             (; x, cell, types) = fixture_config(config)
             ref = fixture_reference(name, config)

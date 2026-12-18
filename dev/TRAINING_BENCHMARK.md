@@ -10,12 +10,13 @@ and 180 K / 0.97 box scale. Its disjoint training and validation sets contain
 
 Both implementations train with the archived deepmd-kit recipe, and all
 checkpoints are scored by the same Julia `metrics` on the full validation set.
-Julia matches deepmd-kit's accuracy and learning curve. deepmd-kit is about
-1.4 times faster per update on one CPU thread and uses about a third of the memory.
-These timings predate the dual-number products and reused arrays described under
-[Profile and dual-number products](#profile-and-dual-number-products), which made
-Julia's updates about 1.7 and then 1.45 times faster in paired comparisons; the
-idle-machine comparison with deepmd-kit has not been rerun.
+Julia matches deepmd-kit's accuracy and learning curve. In the original
+timings below, deepmd-kit was about 1.4 times faster per update on one CPU thread
+and used about a third of the memory. After the dual-number products and reused
+arrays described under [Profile and dual-number products](#profile-and-dual-number-products),
+Julia is about 1.7 times faster per update than deepmd-kit on one core of an idle
+machine ([Idle-machine rerun](#idle-machine-rerun)). It still uses about twice
+the memory and takes about 30 s before its first update.
 
 ## Matched deepmd-kit recipe
 
@@ -206,8 +207,32 @@ Paired measurements on the same, less busy machine, before and after:
 | With workspaces | 16.9, 16.9 | 0.66, 0.71 | 5.5 | 60.9, 59.9 | 4–9% |
 
 Frame gradients are averaged over 200 calls on 100 frames; updates/s is the best of
-three 200-update chunks of `fit`. The first update took 26–31 s in both. An
-idle-machine rerun of the matched recipe against deepmd-kit is next.
+three 200-update chunks of `fit`. The first update took 26–31 s in both.
+
+### Idle-machine rerun
+
+The matched recipe (archived split, seed 1) ran for 3,000 updates on an otherwise
+idle second machine, an Intel Xeon E5-2640 v4 with Julia 1.13.0. Each run was pinned
+to one core with one Julia, BLAS and PyTorch thread, one after another. That
+machine has deepmd-kit 3.0.1 with PyTorch 2.4.1, not the 3.2.0 of the runs above;
+its recipe and data are the same, and the generated datasets are byte-identical.
+
+| Run | Steady updates/s | First update (s) | Process wall time (s) | Peak RSS (GiB) |
+|---|---:|---:|---:|---:|
+| DeepMDMolly before these changes (`aa87b68`) | 19.7 | 55.8 | 235.6 | 1.60 |
+| DeepMDMolly with both changes (`4244918`) | 51.4 | 28.6 | 113.7 | 1.33 |
+| deepmd-kit, `NUM_WORKERS=0` | 30.9 | 0.1 | 106.0 | 0.60 |
+| deepmd-kit, default data-loader workers on the same core | 27.2 | 0.8 | 120.0 | 0.60 |
+| deepmd-kit on the GTX 1070 Ti | 24.1 | 2.0 | 138.9 | 1.28 |
+
+Steady rates are from updates 1,000–3,000, as above: Julia's cumulative `fit` time
+and deepmd-kit's logged wall time per 1,000 batches. (deepmd-kit's "average
+training time" divides two intervals by all 3,000 batches, so it overstates the
+rate.) The two Julia runs give the same validation errors at every checkpoint to
+about 15 digits. The old code's ratio to deepmd-kit, 0.64, matches the 0.69 of
+the laptop timings above. At 51 updates/s a 20,000-update run takes about 7.5
+minutes in Julia and 11 minutes in deepmd-kit, counting Julia's start-up. On this
+64-atom system the GPU does not help deepmd-kit.
 
 ## Reproduce
 
