@@ -126,8 +126,42 @@ parameter_leaves(x) = reduce(vcat, map(parameter_leaves, collect(x)); init=Vecto
     end
 end
 
-# The products that the hand-written derivatives take at dual-number displacements (one BLAS
-# call on the arrays' memory) against Julia's generic products of dual numbers.
+# A parameter tangent at real or dual displacements as one vector: c × value + partial.
+restored_leaf(p, ::Nothing) = zero(vec(p))
+restored_leaf(p, g) = vec(0.3 .* ForwardDiff.value.(g) .+
+                          (eltype(g) <: ForwardDiff.Dual ? ForwardDiff.partials.(g, 1) : 0))
+restored(ps, g) = ps isa AbstractArray{<:Number} ? [restored_leaf(ps, g)] :
+    reduce(vcat, map(restored, collect(ps), g === nothing ? fill(nothing, length(ps)) : collect(g));
+           init=Vector{Float64}[])
+restored_vector(ps, g) = reduce(vcat, restored(ps, g))
+
+# The parameter tangent that training chains from the hand-written derivatives, against
+# Zygote's, at real and dual displacements: with both embedding layouts, excluded types,
+# vacuum energies, tabulated networks, and types absent from the structure.
+@testset "parameter pullback: $name" for name in
+        ("se_e2_a", "se_e2_a_two_side", "se_e2_a_exclude", "se_e2_a_atom_ener", "se_e2_a_cmp")
+    model, ps, st = load_model(model_path(name))
+    rng = Xoshiro(11)
+    @testset "$config" for config in ("triclinic", "single_type")
+        frame = fixture_config(config)
+        nb, order, ctx = DeepMDMolly.prepare(DeepPotential(model, ps, st), frame.x, frame.cell, frame.types)
+        u = randn(rng, size(nb.D)) .* reshape(nb.mask, 1, size(nb.mask)...)
+        for D in (nb.D, ForwardDiff.Dual{TrainingGradientTag}.(nb.D, u))
+            e, back = DeepMDMolly.model_parameter_pullback(model, D, ctx, ps, st)
+            energy, zygote_back = Zygote.pullback(p -> DeepMDMolly.total_energy(D, model, p, st, ctx), ps)
+            @test ForwardDiff.value(sum(e)) ≈ ForwardDiff.value(energy) rtol=1e-13
+            g = back(ones(length(e)))
+            reference = only(zygote_back(one(ForwardDiff.value(energy))))
+            @test restored_vector(ps, g) ≈ restored_vector(ps, reference) rtol=1e-12
+            config == "single_type" && @test g.fitting.nets[1] === nothing
+        end
+    end
+end
+@test DeepMDMolly.model_parameter_pullback(first(load_model(model_path("dpa1"))), nothing,
+                                           nothing, nothing, nothing) === nothing
+
+# The products that the hand-written derivatives take at dual-number displacements (BLAS
+# calls on real arrays) against Julia's generic products of dual numbers.
 @testset "dual-number products, $V" for V in (Float64, Float32)
     rng = Xoshiro(7)
     dual(dims...) = ForwardDiff.Dual{TrainingGradientTag}.(randn(rng, V, dims...), randn(rng, V, dims...))
@@ -135,11 +169,15 @@ end
     bt = DeepMDMolly.batched_transpose
     matrices = [(plain(5, 3), dual(3, 7)), (plain(3, 5)', dual(3, 7)), (dual(5, 3), plain(3, 7)),
              (dual(5, 3), plain(7, 3)'), (dual(5, 3), dual(7, 3)'), (dual(5, 3), dual(3, 7)),
-             (dual(3, 5)', dual(3, 7)), (plain(5, 3), plain(3, 7))]
+             (dual(3, 5)', dual(3, 7)), (plain(5, 3), plain(3, 7)), (dual(3, 5)', plain(3, 7)),
+             (plain(5, 3), dual(7, 3)'),
+             # Real factors large enough to multiply the values and partials apart.
+             (plain(130, 140), dual(140, 3)), (plain(140, 130)', dual(140, 3))]
     batched = [(dual(5, 3, 4), bt(dual(7, 3, 4))), (dual(5, 3, 4), dual(3, 7, 4)),
                (bt(dual(3, 5, 4)), dual(3, 7, 4)), (dual(5, 3, 4), plain(3, 7, 4)),
                (plain(5, 3, 4), dual(3, 7, 4)), (bt(plain(3, 5, 4)), dual(3, 7, 4)),
-               (dual(5, 3, 4), dual(3, 7, 1))]
+               (dual(5, 3, 4), dual(3, 7, 1)), (bt(dual(3, 5, 4)), plain(3, 7, 4)),
+               (plain(130, 140, 2), dual(140, 3, 2))]
     tol = 10eps(V)
     for (product, reference, cases) in ((DeepMDMolly.mm, *, matrices),
                                         (DeepMDMolly.bmm, DeepMDMolly.batched_mul, batched))

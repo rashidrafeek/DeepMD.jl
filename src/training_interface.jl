@@ -12,6 +12,47 @@ function prepare_frame(model, ps, st, coords, cell, types)
 end
 
 """
+    DeepMDMolly.model_parameter_pullback(model, D, ctx, ps, st) -> (atom_energies, pullback)
+
+Like [`model_pullback`](@ref), but the pullback `Δe -> Δps` gives the tangent of the
+parameters: a tree like `ps`, with `nothing` for networks the energies do not depend on.
+Chained from the hand-written derivatives for dense and tabulated se_e2_a energy models on
+the CPU, at real or dual-number displacements. `nothing` for other models.
+
+Training differentiates the energy this way: through an AD system, the parameter tangents
+at dual-number displacements would be copied element by element to match the parameters'
+real element type.
+"""
+model_parameter_pullback(m, D, ctx, ps, st) = nothing
+
+function model_parameter_pullback(m::EnergyModel{<:DescrptSeA, <:EnergyFitting},
+                                  D::Array{<:RuleFloat, 3}, ctx, ps, st)
+    d, f = m.descriptor, m.fitting
+    desc, back_desc = ChainRulesCore.rrule(se_a_forward, d, D, ctx, ps.descriptor.embeddings,
+                                           per_atom(st.descriptor.davg, ctx.types),
+                                           per_atom(st.descriptor.dstd, ctx.types))
+    e, back_fit = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, ps.fitting.nets,
+                                       fitting_inputs(f, ctx, st.fitting))
+    # As `atomic_energies` and `fitting_energies`.
+    e = exclude_atoms(f.excluded, e .+ per_atom(st.fitting.bias_atom_e, ctx.types), ctx.types)
+    e = exclude_atoms(m.atom_excluded, e .+ per_atom(st.out_bias, ctx.types), ctx.types)
+    function parameter_pullback(Δe)
+        Δe = exclude_atoms(f.excluded, exclude_atoms(m.atom_excluded, Δe, ctx.types), ctx.types)
+        _, _, Δdesc, _, Δnets, _ = back_fit(Δe)
+        Δeps = back_desc(Δdesc)[5]
+        return (; descriptor=(; embeddings=plain_tangent(Δeps)),
+                fitting=(; nets=plain_tangent(Δnets)))
+    end
+    return e, parameter_pullback
+end
+
+# A tangent as Zygote gives it: thunks evaluated, zero tangents as `nothing`.
+plain_tangent(x::ChainRulesCore.AbstractThunk) = plain_tangent(ChainRulesCore.unthunk(x))
+plain_tangent(::ChainRulesCore.AbstractZero) = nothing
+plain_tangent(x::Union{Tuple, NamedTuple}) = map(plain_tangent, x)
+plain_tangent(x::AbstractArray) = eltype(x) <: Number ? x : map(plain_tangent, x)
+
+"""
     DeepMDMolly.model_tree(template, model, ps, st)
 
 Copy an imported standard, dense se_e2_a tree and replace its trainable variables

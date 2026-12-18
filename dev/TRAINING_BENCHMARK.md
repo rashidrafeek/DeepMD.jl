@@ -16,7 +16,9 @@ and used about a third of the memory. After the dual-number products and reused
 arrays described under [Profile and dual-number products](#profile-and-dual-number-products),
 Julia is about 1.7 times faster per update than deepmd-kit on one core of an idle
 machine ([Idle-machine rerun](#idle-machine-rerun)). It still uses about twice
-the memory and takes about 30 s before its first update.
+the memory and takes about 30 s before its first update. A later change, found on
+192-atom water frames, makes Julia's updates about 1.35 times faster again on this
+benchmark ([Water-sized frames](#water-sized-frames)).
 
 ## Matched deepmd-kit recipe
 
@@ -233,6 +235,45 @@ about 15 digits. The old code's ratio to deepmd-kit, 0.64, matches the 0.69 of
 the laptop timings above. At 51 updates/s a 20,000-update run takes about 7.5
 minutes in Julia and 11 minutes in deepmd-kit, counting Julia's start-up. On this
 64-atom system the GPU does not help deepmd-kit.
+
+### Water-sized frames
+
+On deepmd-kit's water example (192 atoms, its `examples/water/se_e2_a` recipe), Julia
+was slower than deepmd-kit per update: 0.58 s against 0.47 s on one core of the
+second machine. A profile of one update on the laptop found three causes, all in the
+force terms' parameter gradient and its input:
+
+- **Type instability.** The prepared frame's type is not inferred, so the loop that
+  builds the force residual dispatched dynamically on each of the 26,500 neighbor
+  slots, about 150 ms of a 660 ms update. A function barrier and a scalar loop make
+  it 0.1 ms.
+- **Zygote's projection.** Zygote projects each `rrule`'s parameter tangent onto the
+  parameter's type. For `Float64` parameters with dual-number tangents, that copies
+  the tangents element by element: about a fifth of the pass. Training now chains the
+  descriptor's and fitting's derivatives directly
+  (`DeepMDMolly.model_parameter_pullback`), as `model_pullback` does for forces, and
+  falls back to Zygote for models without it.
+- **Real-by-dual products.** These multiplied a real form of the real factor that
+  doubles the arithmetic. For large real factors (the fitting layers), the product
+  now multiplies the dual factor's values and partials apart, copying them out and
+  back. For small factors the copies cost as much as they save, so those keep the
+  real form. (An earlier estimate that these products cost 4–5 times a real product
+  was measured without a workspace; with one, the embedding's cost about 3 times.)
+
+Paired timings on the laptop, alternating fresh processes, Float64, one thread. The
+laptop was busy throughout, so only the pairs compare:
+
+| | Water update (ms) | GC per update (ms) | Allocated (MiB) | Ar/Kr updates/s |
+|---|---:|---:|---:|---:|
+| Before (`4244918`) | 600, 642, 589 | 30–39 | 127 | 51.1, 49.8 |
+| After | 462, 453 | 3–6 | 63 | 67.8, 68.6 |
+
+The water update is `loss_and_gradient` on the first training frame, averaged over
+15 calls; Ar/Kr is the best of three 200-update chunks of `fit` on the matched
+recipe. Gradients equal the old code's to 1e-15 relative. In an earlier, also busy,
+session, deepmd-kit 3.2's full training step on the same water frame took 524 ms on
+this laptop, so Julia now looks somewhat faster at this size too; that comparison is
+not paired.
 
 ## Reproduce
 

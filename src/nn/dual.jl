@@ -5,8 +5,9 @@ const CPUFloat = Union{Float32, Float64}
 # Training differentiates the energy with respect to the parameters at dual-number
 # displacements, whose one partial carries the force and virial residuals (see
 # DeepMDMollyTraining's `frame_gradient`). Julia multiplies matrices of dual numbers with
-# generic loops; `mm` and `bmm` instead make each product one BLAS call on the dual arrays'
-# memory, read as real arrays with the value and partial of each element in adjacent rows.
+# generic loops; `mm` and `bmm` instead make each product BLAS calls on real arrays: the
+# dual arrays' memory read with the value and partial of each element in adjacent rows,
+# or their values and partials copied apart.
 const DualFloat = ForwardDiff.Dual{<:Any, <:CPUFloat, 1}
 const RuleFloat = Union{CPUFloat, DualFloat}
 
@@ -55,6 +56,41 @@ function real_form(A::AbstractArray{T, N}) where {T, N}
     return R
 end
 
+# A dual array's values and partials as two real arrays from the workspace, wrapped like
+# `A`; a real array as itself and `nothing`.
+unzip(A) = real_array(A) ? (A, nothing) : unzip_dual(A)
+unzip_dual(A::Wrapped) = map(P -> rewrap(A, P), unzip_dual(parent(A)))
+function unzip_dual(A::Array{<:DualFloat})
+    V = ForwardDiff.valtype(eltype(A))
+    Av, Ap = buffer(V, size(A)), buffer(V, size(A))
+    @inbounds for i in eachindex(A)
+        Av[i] = value_part(A[i])
+        Ap[i] = partial_part(A[i])
+    end
+    return Av, Ap
+end
+
+# The product from the factors' values and partials: Av Bv, and Av Bp + Ap Bv, as plain
+# BLAS products, then zipped into dual numbers.
+function product_by_parts(f, alloc, ::Type{D}, A, B) where {D}
+    (Av, Ap), (Bv, Bp) = unzip(A), unzip(B)
+    V = ForwardDiff.valtype(D)
+    dims = product_size(f, A, B)
+    X = in_place(f)(buffer(V, dims), Av, Bv)
+    Y = buffer(V, dims)
+    if Bp === nothing
+        in_place(f)(Y, Ap, Bv)
+    else
+        in_place(f)(Y, Av, Bp)
+        Ap === nothing || in_place(f)(Y, Ap, Bv, one(V), one(V))
+    end
+    C = alloc(D, dims)
+    @inbounds for i in eachindex(C)
+        C[i] = make_dual(D, X[i], Y[i])
+    end
+    return C
+end
+
 # C (m × k per batch) from M = flat(A) flat(B)ᵀ (2m × 2k): value from the value rows and
 # columns, partial from the two cross terms.
 function from_cross(alloc, ::Type{D}, M) where {D}
@@ -71,6 +107,12 @@ product_size(::typeof(batched_mul), A, B) = (size(A, 1), size(B, 2), size(A, 3))
 in_place(::typeof(*)) = mul!
 in_place(::typeof(batched_mul)) = NNlib.batched_mul!
 
+# A real A times a dual B: the real form does twice the arithmetic of A times B's values
+# and partials, which instead copy B and the result apart and together again. The copies
+# cost less only for factors A of many rows and columns (measured at water's sizes:
+# fitting layers gain, embedding layers break even).
+by_parts_pays(A) = size(A, 1) * size(A, 2) >= 64 * (size(A, 1) + size(A, 2))
+
 function split_product(f, alloc, A, B)
     D = promote_type(eltype(A), eltype(B))
     if A isa Array && dual_array(A) && real_array(B)
@@ -78,18 +120,20 @@ function split_product(f, alloc, A, B)
         C = alloc(D, product_size(f, A, B))
         GC.@preserve A C in_place(f)(flat(C), flat(A), B)
         return C
-    elseif B isa Array && dual_array(B)
-        C = alloc(D, product_size(f, A, B))
-        R = real_form(A)
-        GC.@preserve B C in_place(f)(flat(C), R, flat(B))
-        return C
-    elseif A isa Array && dual_array(A) && B isa Wrapped && parent(B) isa Array && dual_array(B)
+    elseif A isa Array && dual_array(A) && B isa Wrapped && dual_array(B)
+        # All four products of values and partials in one call.
         V = ForwardDiff.valtype(D)
         M = buffer(V, (2size(A, 1), 2size(B, 2), Base.tail(Base.tail(size(A)))...))
         GC.@preserve A B M in_place(f)(M, flat(A), rewrap(B, flat(parent(B))))
         return from_cross(alloc, D, M)
+    elseif B isa Array && dual_array(B) && !(real_array(A) && by_parts_pays(A))
+        # The real form of A times B's values and partials, as rows.
+        C = alloc(D, product_size(f, A, B))
+        R = real_form(A)
+        GC.@preserve B C in_place(f)(flat(C), R, flat(B))
+        return C
     end
-    return f(A, B)
+    return product_by_parts(f, alloc, D, A, B)
 end
 
 # Real CPU arrays: the product into a scratch array.
@@ -111,8 +155,8 @@ end
 """
     mm(A, B; fresh=false)
 
-`A * B`: one BLAS call on the dual arrays' memory when either holds dual numbers, and for
-CPU arrays a result from the active [`Workspace`](@ref), unless `fresh`.
+`A * B`: BLAS calls on real arrays when either holds dual numbers, and for CPU arrays a
+result from the active [`Workspace`](@ref), unless `fresh`.
 """
 mm(A, B; fresh::Bool=false) = product(*, fresh ? DeepMDMolly.fresh : buffer, A, B)
 

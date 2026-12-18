@@ -189,16 +189,18 @@ function frame_gradient(run, frame, weights; intensive=true)
     maximum(frame.types) <= length(run.model.type_map) || throw(ArgumentError("unknown atom type"))
     prepared = DeepMDMolly.prepare_frame(
         run.model, run.ps, run.st, frame.coords, frame.cell, frame.types)
-    nb, order, ctx = prepared.neighbors, prepared.order, prepared.context
+    # The prepared frame's type is not inferred: a function barrier.
+    return frame_gradient(run, frame, weights, prepared.neighbors, prepared.order,
+                          prepared.context, intensive)
+end
+
+function frame_gradient(run, frame, weights, nb, order, ctx, intensive)
     E(D, p) = DeepMDMolly.total_energy(D, run.model, p, run.st, ctx)
     ws = workspaces()
     n = length(frame.types)
     m = size_norm(n, intensive)
     if weights.forces == 0 && weights.virial == 0
-        energy, raw = DeepMDMolly.with_workspace(ws.energy) do
-            energy, back = Zygote.pullback(p -> E(nb.D, p), run.ps)
-            energy, only(back(one(energy)))
-        end
+        energy, raw = DeepMDMolly.with_workspace(() -> parameter_gradient(run, nb.D, ctx), ws.energy)
         c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
         error = frame.energy === nothing ? 0.0 : (energy - frame.energy)^2 / m
         return (; energy=error, forces=0.0, virial=0.0), restore_gradient(run.ps, raw, c)
@@ -213,16 +215,38 @@ function frame_gradient(run, frame, weights; intensive=true)
         (2weights.forces / (3n)) .* (pred.forces - frame.forces)[:, order.perm]
     B = frame.virial === nothing ? zeros(3, 3) :
         (2weights.virial / (9m)) .* (pred.virial - frame.virial)
-    u = zero(nb.D)
-    for i in axes(u, 3), k in axes(u, 2)
-        iszero(nb.mask[k, i]) && continue
-        u[:, k, i] .= a[:, i] .- a[:, nb.index[k, i]] .- transpose(B) * nb.D[:, k, i]
-    end
+    u = force_residual(nb, a, B)
     dual = ForwardDiff.Dual{GeometryTangent}.(nb.D, u)
-    raw = DeepMDMolly.with_workspace(ws.mixed) do
-        only(Zygote.gradient(p -> E(dual, p), run.ps))
-    end
+    raw = last(DeepMDMolly.with_workspace(() -> parameter_gradient(run, dual, ctx), ws.mixed))
     return component_errors(pred, frame; intensive), restore_gradient(run.ps, raw, c)
+end
+
+# The energy and its parameter gradient at displacements D: through the hand-written
+# derivatives where the core package chains them, through Zygote otherwise.
+function parameter_gradient(run, D, ctx)
+    pulled = DeepMDMolly.model_parameter_pullback(run.model, D, ctx, run.ps, run.st)
+    if pulled === nothing
+        energy, back = Zygote.pullback(p -> DeepMDMolly.total_energy(D, run.model, p, run.st, ctx), run.ps)
+        return energy, only(back(one(energy)))
+    end
+    e, back = pulled
+    return sum(e), back(fill!(similar(e, ForwardDiff.valtype(eltype(e))), 1))
+end
+
+# The displacement tangent whose directional derivative of the energy's parameter gradient
+# gives the force and virial terms' parameter gradient: a_i - a_j - Bᵀ d for each neighbor
+# slot of displacement d from atom i to atom j, zero in empty slots.
+function force_residual(nb, a::AbstractMatrix, B::AbstractMatrix)
+    u = zero(nb.D)
+    @inbounds for i in axes(u, 3), k in axes(u, 2)
+        iszero(nb.mask[k, i]) && continue
+        j = nb.index[k, i]
+        d1, d2, d3 = nb.D[1, k, i], nb.D[2, k, i], nb.D[3, k, i]
+        for c in 1:3
+            u[c, k, i] = a[c, i] - a[c, j] - (B[1, c] * d1 + B[2, c] * d2 + B[3, c] * d3)
+        end
+    end
+    return u
 end
 
 # Each term's weight per labeled frame of the batch, 0 for a term without labels.
