@@ -116,7 +116,8 @@ function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc:
                               nets_ps, extra) where {T <: RuleFloat}
     e = zeros_like(desc, T, size(desc, 2))
     saved = map(fitting_blocks(f, ctx)) do (t, atoms)
-        y, back = net_with_pullback(f.nets[t], network_input(desc, extra, atoms), nets_ps[t])
+        input = extra === nothing ? scratch_index(desc, :, atoms) : network_input(desc, extra, atoms)
+        y, back = net_with_pullback(f.nets[t], input, nets_ps[t])
         e[atoms] .= vec(y)
         back0 = nothing
         if removes_vacuum(f, t)
@@ -128,7 +129,7 @@ function ChainRulesCore.rrule(::typeof(fitting_forward), f::EnergyFitting, desc:
     nd = size(desc, 1)
     function fitting_pullback(Δ)
         Δe = ChainRulesCore.unthunk(Δ)
-        Δdesc = zeros_like(desc, T, size(desc))
+        Δdesc = scratch_zeros(desc, T, size(desc))
         Δnets = Any[ChainRulesCore.ZeroTangent() for _ in nets_ps]
         for (; t, atoms, back, back0) in saved
             Δx, Δnets[t] = back(reshape(Δe[atoms], 1, :))

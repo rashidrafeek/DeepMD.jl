@@ -52,6 +52,8 @@ parameter_zip(f, ps::AbstractArray{<:Number}, ds) = f(ps, ds)
 parameter_zip(f, ps, ds) = map((p, d) -> parameter_zip(f, p, d), ps, ds)
 parameter_sum(x::Number) = x
 parameter_sum(x) = sum(parameter_sum, x)
+parameter_leaves(x::AbstractArray{<:Number}) = [x]
+parameter_leaves(x) = reduce(vcat, map(parameter_leaves, collect(x)); init=Vector{Float64}[])
 
 @testset "training mixed gradients" begin
     model, ps, st = load_model(model_path("lj_binary"))
@@ -149,4 +151,42 @@ end
                 @test ForwardDiff.partials.(C, 1) ≈ ForwardDiff.partials.(R, 1) rtol=tol
         end
     end
+end
+
+@testset "workspace" begin
+    ws = DeepMDMolly.Workspace()
+    a, b = DeepMDMolly.with_workspace(ws) do
+        DeepMDMolly.buffer(Float64, 3, 4), DeepMDMolly.buffer(Float32, 2)
+    end
+    @test size(a) == (3, 4) && eltype(b) == Float32
+    a2, b2, c2 = DeepMDMolly.with_workspace(ws) do
+        DeepMDMolly.buffer(Float64, 3, 4), DeepMDMolly.buffer(Float32, 3), DeepMDMolly.buffer(Int, 1)
+    end
+    @test a2 === a                  # same request: the same array
+    @test b2 !== b && size(b2) == (3,)
+    @test length(ws.arrays) == 3
+    @test DeepMDMolly.buffer(Float64, 3, 4) !== a   # no active workspace: a new array
+
+    # A parameter gradient at dual displacements, twice under one workspace, equals the
+    # gradient without one.
+    model, ps, st = load_model(model_path("lj_binary"))
+    x, cell, types = h5open(joinpath(FIXTURES, "lj_reference.h5")) do f
+        g = f["frame_0"]
+        read(g["coord"]), read(g["cell"]), vec(read(g["atype"])) .+ 1
+    end
+    nb, order, ctx = DeepMDMolly.prepare(DeepPotential(model, ps, st), x, cell, types)
+    u = randn(Xoshiro(3), size(nb.D)) .* reshape(nb.mask, 1, size(nb.mask)...)
+    D = ForwardDiff.Dual{TrainingGradientTag}.(nb.D, u)
+    gradient() = only(Zygote.gradient(p -> DeepMDMolly.total_energy(D, model, p, st, ctx), ps))
+    real_leaves(g) = parameter_map(vec, training_gradient(ps, g, 0.3))
+    flatten(t) = reduce(vcat, parameter_leaves(t))
+    plain = flatten(real_leaves(gradient()))
+    ws = DeepMDMolly.Workspace()
+    first_use = DeepMDMolly.with_workspace(gradient, ws)
+    @test flatten(real_leaves(first_use)) ≈ plain rtol=1e-13
+    kept = deepcopy(first_use)
+    @test DeepMDMolly.with_workspace(gradient, ws) == kept
+    @test first_use == kept   # results are new arrays, which later evaluations leave alone
+    forces() = only(Zygote.gradient(D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), nb.D))
+    @test DeepMDMolly.with_workspace(forces, DeepMDMolly.Workspace()) ≈ forces() rtol=1e-13
 end

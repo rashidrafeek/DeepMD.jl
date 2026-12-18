@@ -140,15 +140,15 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Abstract
     axis = d.axis_neuron
     ng = out_dims(first(d.embeddings))
     Rn = normalized_env(d, D, ctx, davg, dstd)
-    Tm = zeros_like(D, T, ng, 4, nat)
+    Tm = scratch_zeros(D, T, ng, 4, nat)
     saved = map(embedding_blocks(d, ctx)) do (net, slots, atoms)
-        Tb, back = contract_pullback(d.embeddings[net], Rn[:, slots, atoms], eps[net],
+        Tb, back = contract_pullback(d.embeddings[net], scratch_index(Rn, :, slots, atoms), eps[net],
                                      view(ctx.mask, slots, atoms))
         view(Tm, :, :, atoms) .+= Tb
         (; net, slots, atoms, back)
     end
     Tm ./= d.original_nnei
-    T1 = Tm[1:axis, :, :]
+    T1 = scratch_index(Tm, 1:axis, :, :)
     desc = reshape(bmm(T1, batched_transpose(Tm)), axis * ng, nat)
 
     function se_a_pullback(Δ)
@@ -157,10 +157,10 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Abstract
         ΔT = bmm(batched_transpose(Δout), T1)
         view(ΔT, 1:axis, :, :) .+= bmm(Δout, Tm)
         ΔT ./= d.original_nnei
-        ΔRn = zeros_like(D, T, 4, nnei, nat)
+        ΔRn = scratch_zeros(D, T, 4, nnei, nat)
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
         for (; net, slots, atoms, back) in saved
-            ΔRb, Δeps[net] = back(ΔT[:, :, atoms])
+            ΔRb, Δeps[net] = back(scratch_index(ΔT, :, :, atoms))
             view(ΔRn, :, slots, atoms) .+= ΔRb
         end
         ΔD = normalized_env_pullback(d, ΔRn, D, ctx, dstd)
@@ -182,7 +182,7 @@ the parameters' gradient takes every slot.
 """
 function contract_pullback(net, R::AbstractArray{T, 3}, ps, mask) where {T}
     ng = out_dims(net)
-    g, back = net_with_pullback(net, reshape(R[1:1, :, :], 1, :), ps)
+    g, back = net_with_pullback(net, reshape(scratch_index(R, 1:1, :, :), 1, :), ps)
     g3 = reshape(g, ng, size(R, 2), size(R, 3))
     function contract_back(ΔT)
         # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.

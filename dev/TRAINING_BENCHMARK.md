@@ -12,10 +12,10 @@ Both implementations train with the archived deepmd-kit recipe, and all
 checkpoints are scored by the same Julia `metrics` on the full validation set.
 Julia matches deepmd-kit's accuracy and learning curve. deepmd-kit is about
 1.4 times faster per update on one CPU thread and uses about a third of the memory.
-These timings predate the dual-number products described under
+These timings predate the dual-number products and reused arrays described under
 [Profile and dual-number products](#profile-and-dual-number-products), which made
-Julia's updates about 1.7 times faster in a paired comparison; the idle-machine
-comparison with deepmd-kit has not been rerun.
+Julia's updates about 1.7 and then 1.45 times faster in paired comparisons; the
+idle-machine comparison with deepmd-kit has not been rerun.
 
 ## Matched deepmd-kit recipe
 
@@ -181,13 +181,33 @@ other work, so both rates are below the idle-machine 25 updates/s above:
 | aa87b68 | 12.9, 14.8 | 111, 116 | 1.35, 1.38 |
 | Dual-number products | 24.1, 22.3 | 63, 60 | 1.18, 1.17 |
 
-Pass 2 still allocates about 21 MiB per call (its arrays hold two numbers per
-element), and garbage collection takes about 28% of training time. Under WSL2,
+Pass 2 still allocated about 21 MiB per call (its arrays hold two numbers per
+element), and garbage collection took about 30% of training time. Under WSL2,
 much of that cost is the large arrays that glibc returns to the operating system
-and the next call faults back in. Raising `MALLOC_MMAP_THRESHOLD_` and
-`MALLOC_TRIM_THRESHOLD_` shortened both passes in one test. Reusing buffers
-across updates is the next step, followed by an idle-machine rerun of the
-matched recipe against deepmd-kit.
+and the next call faults back in.
+
+### Reused temporary arrays
+
+The same derivatives now take their temporary arrays (layer activations and
+their gradients, products, slices of the environment matrix) from a
+`DeepMDMolly.Workspace` when one is active. An evaluation's `k`th request gets
+the array of the previous evaluation's `k`th request if its type and size match.
+Training keeps one workspace per task for each kind of pass, so frames of one
+size allocate the same arrays every update. Results (forces, parameter
+gradients) stay newly allocated, and evaluations outside training are
+unchanged. The gradients are identical, bit for bit, whether arrays are reused
+or new.
+
+Paired measurements on the same, less busy machine, before and after:
+
+| | Frame gradient (ms) | GC per call (ms) | Allocated per call (MiB) | Updates/s | GC share of `fit` |
+|---|---:|---:|---:|---:|---:|
+| Dual-number products | 30.7, 31.2 | 11.2, 11.6 | 29.9 | 38.2, 42.6 | 32–36% |
+| With workspaces | 16.9, 16.9 | 0.66, 0.71 | 5.5 | 60.9, 59.9 | 4–9% |
+
+Frame gradients are averaged over 200 calls on 100 frames; updates/s is the best of
+three 200-update chunks of `fit`. The first update took 26–31 s in both. An
+idle-machine rerun of the matched recipe against deepmd-kit is next.
 
 ## Reproduce
 

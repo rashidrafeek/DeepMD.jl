@@ -61,6 +61,32 @@ end
     @test_throws ArgumentError EFLoss(energy=-1)
 end
 
+@testset "workspace reuse" begin
+    initial = warmstart(MODEL)
+    teacher = deepcopy(initial)
+    teacher.ps.fitting.nets[1][1].weight .+= 0.01
+    small = labeled(teacher, [0.0 2.1 0.3 2.5; 0.0 0.2 2.4 2.8; 0.0 0.4 0.3 0.1], [1, 2, 1, 2])
+    x = [0.0 2.1 0.3 2.5 4.6 1.2; 0.0 0.2 2.4 2.8 0.5 4.4; 0.0 0.4 0.3 0.1 2.2 3.1]
+    large = labeled(teacher, x, [1, 2, 2, 1, 1, 2]; cell=[7.0 0 0; 0 7.5 0; 0.3 0 8.0])
+    full = (; energy=0.7, forces=1.3, virial=0.4)
+    energy = (; energy=1.0, forces=0.0, virial=0.0)
+    key = :DeepMDMollyTraining_workspaces
+    function fresh(frame, weights)
+        delete!(task_local_storage(), key)
+        Training.frame_gradient(initial, frame, weights)
+    end
+    reference = Dict((f, w) => fresh(f, w) for f in (small, large), w in (full, energy))
+    delete!(task_local_storage(), key)
+    # Repeated, interleaved and differently sized frames reuse arrays, never values.
+    for (f, w) in ((small, full), (small, full), (large, full), (small, energy),
+                   (large, energy), (large, full), (small, full), (large, full))
+        @test Training.frame_gradient(initial, f, w) == reference[(f, w)]
+    end
+    @test length(Training.workspaces().mixed.arrays) > 0
+    # Each task has its own workspaces.
+    @test fetch(Threads.@spawn Training.frame_gradient(initial, large, full)) == reference[(large, full)]
+end
+
 @testset "sparse labels and owned RNG" begin
     initial = warmstart(MODEL)
     x = [0.0 2.0; 0.0 0.0; 0.0 0.0]

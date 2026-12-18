@@ -66,11 +66,11 @@ function fused_layer(l::DPLayer, x::Matrix{T}, ps, keep::Bool) where {T}
     a = mm(ps.weight, x)
     l.use_bias && (a .+= ps.bias)
     f = l.activation
-    z = keep && !output_derivative(f) ? copy(a) : a
+    z = keep && !output_derivative(f) ? copyto!(buffer(T, size(a)), a) : a
     activate!(f, a)
     mode = residual_mode(l)
     !l.use_timestep && mode == 0 && return a, a, z
-    y = keep ? similar(a) : a
+    y = keep ? buffer(T, size(a)) : a
     idt = l.use_timestep ? ps.idt : ones(T, l.out_dims)
     finish_layer!(y, a, x, idt, Val(mode))
     return y, a, z
@@ -141,14 +141,19 @@ function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMa
     function layer_pullback(Δ)
         Δy = ChainRulesCore.unthunk(Δ)
         f = l.activation
-        Δz = l.use_timestep ? (@. Δy * ps.idt * activation_derivative(f, z, a)) :
-                              (@. Δy * activation_derivative(f, z, a))
+        Δz = scratch(Δy, promote_type(eltype(Δy), T), size(Δy))
+        if l.use_timestep
+            @. Δz = Δy * ps.idt * activation_derivative(f, z, a)
+        else
+            @. Δz = Δy * activation_derivative(f, z, a)
+        end
         Δx = mm(ps.weight', Δz)
         mode, n_in = residual_mode(l), l.in_dims
         mode == 1 && (Δx .+= Δy)
         mode == 2 && (Δx .+= view(Δy, 1:n_in, :) .+ view(Δy, (n_in + 1):(2n_in), :))
-        # Forces need only Δx; the parameter gradient is built only if requested.
-        Δps = ChainRulesCore.@thunk (; weight=mm(Δz, x'),
+        # Forces need only Δx; the parameter gradient is built only if requested, and is
+        # newly allocated since it leaves the evaluation.
+        Δps = ChainRulesCore.@thunk (; weight=mm(Δz, x'; fresh=true),
                                        bias=l.use_bias ? vec(sum(Δz; dims=2)) : T[],
                                        idt=l.use_timestep ? vec(sum(Δy .* a; dims=2)) : T[])
         return ChainRulesCore.NoTangent(), ChainRulesCore.NoTangent(), Δx, Δps

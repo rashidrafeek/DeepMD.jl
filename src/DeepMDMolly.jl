@@ -36,6 +36,7 @@ end
 include("io/dpfile.jl")
 include("io/tfgraph.jl")
 include("device.jl")
+include("workspace.jl")
 include("nn/activations.jl")
 include("nn/dual.jl")
 include("nn/layers.jl")

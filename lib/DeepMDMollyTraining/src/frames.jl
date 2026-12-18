@@ -178,23 +178,35 @@ function component_errors(pred, frame; intensive=true)
        virial=frame.virial === nothing ? 0.0 : sum(abs2, pred.virial - frame.virial) / (9m))
 end
 
+# Per task, one workspace for each kind of pass: the hand-written derivatives then reuse
+# their temporary arrays from frame to frame. Each pass allocates the same sequence of
+# arrays for frames of one size, which separate workspaces keep from interleaving.
+workspaces() = get!(task_local_storage(), :DeepMDMollyTraining_workspaces) do
+    (; energy=DeepMDMolly.Workspace(), forces=DeepMDMolly.Workspace(), mixed=DeepMDMolly.Workspace())
+end::NamedTuple{(:energy, :forces, :mixed), NTuple{3, DeepMDMolly.Workspace}}
+
 function frame_gradient(run, frame, weights; intensive=true)
     maximum(frame.types) <= length(run.model.type_map) || throw(ArgumentError("unknown atom type"))
     prepared = DeepMDMolly.prepare_frame(
         run.model, run.ps, run.st, frame.coords, frame.cell, frame.types)
     nb, order, ctx = prepared.neighbors, prepared.order, prepared.context
     E(D, p) = DeepMDMolly.total_energy(D, run.model, p, run.st, ctx)
+    ws = workspaces()
     n = length(frame.types)
     m = size_norm(n, intensive)
     if weights.forces == 0 && weights.virial == 0
-        energy, back = Zygote.pullback(p -> E(nb.D, p), run.ps)
+        energy, raw = DeepMDMolly.with_workspace(ws.energy) do
+            energy, back = Zygote.pullback(p -> E(nb.D, p), run.ps)
+            energy, only(back(one(energy)))
+        end
         c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
         error = frame.energy === nothing ? 0.0 : (energy - frame.energy)^2 / m
-        return (; energy=error, forces=0.0, virial=0.0),
-               restore_gradient(run.ps, only(back(one(energy))), c)
+        return (; energy=error, forces=0.0, virial=0.0), restore_gradient(run.ps, raw, c)
     end
-    energy, back = Zygote.pullback(D -> E(D, run.ps), nb.D)
-    G = only(back(one(energy)))
+    energy, G = DeepMDMolly.with_workspace(ws.forces) do
+        energy, back = Zygote.pullback(D -> E(D, run.ps), nb.D)
+        energy, only(back(one(energy)))
+    end
     pred = (; energy, DeepMDMolly.forces_virial(G, nb, order)...)
     c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
     a = frame.forces === nothing ? zeros(3, n) :
@@ -207,7 +219,9 @@ function frame_gradient(run, frame, weights; intensive=true)
         u[:, k, i] .= a[:, i] .- a[:, nb.index[k, i]] .- transpose(B) * nb.D[:, k, i]
     end
     dual = ForwardDiff.Dual{GeometryTangent}.(nb.D, u)
-    raw = only(Zygote.gradient(p -> E(dual, p), run.ps))
+    raw = DeepMDMolly.with_workspace(ws.mixed) do
+        only(Zygote.gradient(p -> E(dual, p), run.ps))
+    end
     return component_errors(pred, frame; intensive), restore_gradient(run.ps, raw, c)
 end
 
