@@ -18,7 +18,9 @@ Julia is about 1.7 times faster per update than deepmd-kit on one core of an idl
 machine ([Idle-machine rerun](#idle-machine-rerun)). It still uses about twice
 the memory and takes about 30 s before its first update. A later change, found on
 192-atom water frames, makes Julia's updates about 1.35 times faster again on this
-benchmark ([Water-sized frames](#water-sized-frames)).
+benchmark ([Water-sized frames](#water-sized-frames)), and evaluating the embedding
+networks once for all padded neighbor slots about 1.4 times faster after that
+([Padded neighbor slots](#padded-neighbor-slots)).
 
 ## Matched deepmd-kit recipe
 
@@ -274,6 +276,46 @@ recipe. Gradients equal the old code's to 1e-15 relative. In an earlier, also bu
 session, deepmd-kit 3.2's full training step on the same water frame took 524 ms on
 this laptop, so Julia now looks somewhat faster at this size too; that comparison is
 not paired.
+
+On the second machine the gain was smaller. A 3,000-update run of `61c17d6`, on one core
+beside the long water runs, took 0.551 and 0.545 s per update (updates 1,000–2,000 and
+2,000–3,000), against 0.660 s for the older code on the same socket at the same time and
+0.470–0.483 s for deepmd-kit 3.0.1 on the other socket: 1.20 times the older code, and
+still about 1.1–1.15 times slower than deepmd-kit.
+
+### Padded neighbor slots
+
+A profile of the water update put 63% of it in the embedding networks, which ran on every
+neighbor slot, padding included: 36% of water's slots and 69% of Ar/Kr's are padding.
+Padding cannot simply be dropped, because its normalized environment row is
+`-davg/dstd`, not zero, and contributes to the energy. But it does not depend on the
+positions, and with deepmd-kit's statistics all padded slots of a center type in a
+neighbor section get the same embedding input. The networks now run on the real slots
+plus one row per distinct padded input (two on water); the padded slots copy that row's
+output, and their gradients are summed into it. The contraction is unchanged. Results
+agree with evaluating every slot to rounding (about 5e-16 relative in Float64, 3e-7 in
+Float32); energies are identical. The derivative applies on CPU arrays wherever forces
+come from the hand-written derivatives, in training and in inference; device arrays and
+energy-only evaluation still evaluate every slot. More than 16 distinct padded inputs in
+a block fall back to every slot.
+
+Since the number of real slots changes from frame to frame, the workspace now reuses an
+array's memory for any request of the same element type that fits in it (Julia 1.11 and
+later), instead of only for the same size. Without this the embedding's buffers were
+reallocated on every frame and the gain was lost. Datasets mixing structure sizes benefit
+too.
+
+Paired runs on the laptop, alternating fresh processes, Float64, one thread, with the
+collapsing on and off (the same code otherwise):
+
+| | Water update (ms) | Water forces, inference (ms) | Ar/Kr updates/s |
+|---|---:|---:|---:|
+| Every slot | 394, 383 | 102, 117 | 68.5, 77.0 |
+| Padding collapsed | 301, 307 | 94, 87 | 105.3, 104.0 |
+
+The water update is `frame_gradient` averaged over eight training frames (best of four
+rounds); forces are `evaluate` on the same frames; Ar/Kr is 2,000 updates of `fit` on the
+matched recipe after a one-update warm-up.
 
 ## Reproduce
 

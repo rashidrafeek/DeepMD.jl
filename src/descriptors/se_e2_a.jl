@@ -181,17 +181,129 @@ needed only where `mask` is nonzero, since padding does not depend on the positi
 the parameters' gradient takes every slot.
 """
 function contract_pullback(net, R::AbstractArray{T, 3}, ps, mask) where {T}
-    ng = out_dims(net)
-    g, back = net_with_pullback(net, reshape(scratch_index(R, 1:1, :, :), 1, :), ps)
-    g3 = reshape(g, ng, size(R, 2), size(R, 3))
+    ng, nslot, nat = out_dims(net), size(R, 2), size(R, 3)
+    s = reshape(scratch_index(R, 1:1, :, :), 1, :)
+    rows = shared_padding(s, mask)
+    if rows === nothing
+        g, back = net_with_pullback(net, s, ps)
+        g3 = reshape(g, ng, nslot, nat)
+    else
+        gc, back_rows = net_with_pullback(net, rows.input, ps)
+        g3 = expand_rows(gc, rows, nslot, nat)
+        back = Δg -> begin
+            Δsc, Δps = back_rows(collapse_rows(Δg, rows))
+            return spread_rows(Δsc, rows, mask), Δps
+        end
+    end
     function contract_back(ΔT)
         # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.
         Δs, Δps = back(reshape(bmm(ΔT, R), ng, :))
         ΔR = bmm(batched_transpose(ΔT), g3)
-        view(ΔR, 1, :, :) .+= reshape(Δs, size(ΔR, 2), size(ΔR, 3))
+        view(ΔR, 1, :, :) .+= reshape(Δs, nslot, nat)
         return ΔR, Δps
     end
     return bmm(g3, batched_transpose(R)), contract_back
+end
+
+# Padded slots (mask 0) have an environment matrix row that does not depend on the
+# positions: with deepmd-kit's statistics every padded slot of a center type gets the same
+# embedding input. The network then runs on the real slots and one slot per distinct padded
+# input, about a third fewer rows on typical systems; the padded slots copy that slot's
+# output, and the gradients of its copies are summed. Their input gradients are left zero,
+# which the environment matrix's pullback ignores. `nothing` when nothing would be saved,
+# for device arrays, or when the padded inputs are too varied to group.
+const MAX_PADDING_INPUTS = 16
+
+shared_padding(s, mask) = nothing
+function shared_padding(s::Matrix{T}, mask::AbstractMatrix) where {T}
+    nslot, nat = size(mask)
+    n = nslot * nat
+    npad = count(iszero, mask)
+    npad > MAX_PADDING_INPUTS || return nothing
+    nreal = n - npad
+    col = buffer(Int, n)   # slot -> network row
+    src = buffer(Int, n)   # network row -> a slot it takes its input from
+    inputs = T[]
+    c = 0
+    @inbounds for i in 1:nat, k in 1:nslot
+        j = k + (i - 1) * nslot
+        if !iszero(mask[k, i])
+            c += 1
+            col[j] = c
+            src[c] = j
+        else
+            x = s[j]
+            g = findfirst(y -> same_input(x, y), inputs)
+            if g === nothing
+                length(inputs) == MAX_PADDING_INPUTS && return nothing
+                push!(inputs, x)
+                g = length(inputs)
+                src[nreal + g] = j
+            end
+            col[j] = nreal + g
+        end
+    end
+    nc = nreal + length(inputs)
+    input = buffer(T, 1, nc)
+    @inbounds for r in 1:nc
+        input[r] = s[src[r]]
+    end
+    return (; col, nreal, nc, input)
+end
+ChainRulesCore.@non_differentiable shared_padding(::Any...)
+
+# Inputs that give the network the same output and derivatives: equal values, and for dual
+# numbers equal partials (ForwardDiff compares values only). Zeros of either sign are
+# equal, as padding's partials may be either.
+same_input(x, y) = x == y
+same_input(x::ForwardDiff.Dual, y::ForwardDiff.Dual) =
+    ForwardDiff.value(x) == ForwardDiff.value(y) &&
+    ForwardDiff.partials(x).values == ForwardDiff.partials(y).values
+
+# The network output of every slot (ng × nslot × nat) from its rows' output (ng × nc).
+function expand_rows(gc::Matrix{T}, rows, nslot, nat) where {T}
+    ng = size(gc, 1)
+    g3 = buffer(T, ng, nslot, nat)
+    g = reshape(g3, ng, :)
+    @inbounds for j in axes(g, 2)
+        c = rows.col[j]
+        @simd for a in 1:ng
+            g[a, j] = gc[a, c]
+        end
+    end
+    return g3
+end
+
+# The gradient of the network rows (ng × nc) from that of every slot (ng × nslot*nat):
+# real slots copy theirs, the slots sharing a padded row add theirs to it.
+function collapse_rows(Δg::AbstractMatrix{T}, rows) where {T}
+    ng = size(Δg, 1)
+    Δgc = buffer(T, ng, rows.nc)
+    fill!(view(Δgc, :, (rows.nreal + 1):rows.nc), zero(T))
+    @inbounds for j in axes(Δg, 2)
+        c = rows.col[j]
+        if c <= rows.nreal
+            @simd for a in 1:ng
+                Δgc[a, c] = Δg[a, j]
+            end
+        else
+            @simd for a in 1:ng
+                Δgc[a, c] += Δg[a, j]
+            end
+        end
+    end
+    return Δgc
+end
+
+# The embedding input's gradient of every slot (1 × nslot*nat), zero for padding.
+function spread_rows(Δsc::AbstractMatrix{T}, rows, mask) where {T}
+    nslot, nat = size(mask)
+    Δs = buffer(T, 1, nslot * nat)
+    @inbounds for j in eachindex(Δs)
+        c = rows.col[j]
+        Δs[j] = c <= rows.nreal ? Δsc[c] : zero(T)
+    end
+    return Δs
 end
 
 # The neighbor count that T is divided by. read_pb records `original_sel` for TensorFlow

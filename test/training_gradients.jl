@@ -160,6 +160,45 @@ end
 @test DeepMDMolly.model_parameter_pullback(first(load_model(model_path("dpa1"))), nothing,
                                            nothing, nothing, nothing) === nothing
 
+# The embedding network runs once per distinct padded input (see shared_padding): the
+# contraction and its pullback against Zygote on the generic code, which evaluates every
+# slot, at real and dual environment matrices, with two padded inputs (two center types)
+# and with too many distinct ones to group.
+@testset "padded slots share network rows" begin
+    model, ps, st = load_model(model_path("se_e2_a"))
+    net, p = model.descriptor.embeddings[1], ps.descriptor.embeddings[1]
+    rng = Xoshiro(5)
+    nslot, nat = 20, 6
+    mask = Float64.(rand(rng, nslot, nat) .< 0.6)
+    pad = ([0.3, -0.1, 0.2, 0.05], [-0.7, 0.0, 0.1, 0.2])
+    for (label, padded) in (("grouped", (k, i) -> pad[1 + (i > 3)]),
+                            ("varied", (k, i) -> [0.01 * (k + nslot * i), 0.0, 0.0, 0.0]))
+        R0 = randn(rng, 4, nslot, nat)
+        for i in 1:nat, k in 1:nslot
+            iszero(mask[k, i]) && (R0[:, k, i] = padded(k, i))
+        end
+        U = randn(rng, size(R0)) .* reshape(mask, 1, nslot, nat)
+        @testset "$label, $(eltype(R))" for R in (R0, ForwardDiff.Dual{TrainingGradientTag}.(R0, U))
+            rows = DeepMDMolly.shared_padding(reshape(R[1:1, :, :], 1, :), mask)
+            if label == "grouped"
+                @test rows !== nothing && rows.nc == count(!iszero, mask) + 2
+            else
+                @test rows === nothing
+            end
+            ΔT = randn(rng, DeepMDMolly.out_dims(net), 4, nat)
+            T, back = DeepMDMolly.contract_pullback(net, R, p, mask)
+            ΔR, Δp = back(ΔT)
+            reference(R, p) = sum(ΔT .* DeepMDMolly.embed_contract(net, p, R))
+            gR, gp = Zygote.gradient(reference, R, p)
+            v(x) = ForwardDiff.value.(x)
+            @test v(T) ≈ v(DeepMDMolly.embed_contract(net, p, R)) rtol=1e-13
+            @test restored_vector(p, DeepMDMolly.ChainRulesCore.unthunk(Δp)) ≈ restored_vector(p, gp) rtol=1e-12
+            real = reshape(mask .!= 0, 1, nslot, nat)
+            @test restored_leaf(R, ΔR .* real) ≈ restored_leaf(R, gR .* real) rtol=1e-12
+        end
+    end
+end
+
 # The products that the hand-written derivatives take at dual-number displacements (BLAS
 # calls on real arrays) against Julia's generic products of dual numbers.
 @testset "dual-number products, $V" for V in (Float64, Float32)
@@ -200,9 +239,13 @@ end
     a2, b2, c2 = DeepMDMolly.with_workspace(ws) do
         DeepMDMolly.buffer(Float64, 3, 4), DeepMDMolly.buffer(Float32, 3), DeepMDMolly.buffer(Int, 1)
     end
-    @test a2 === a                  # same request: the same array
-    @test b2 !== b && size(b2) == (3,)
+    @test pointer(a2) == pointer(a)   # same request: the same memory
+    @test size(b2) == (3,) && eltype(b2) == Float32
     @test length(ws.arrays) == 3
+    # A smaller request of the same type reuses the memory where arrays can wrap it.
+    a3 = DeepMDMolly.with_workspace(() -> DeepMDMolly.buffer(Float64, 2, 5), ws)
+    @test size(a3) == (2, 5)
+    VERSION >= v"1.11" && @test pointer(a3) == pointer(a)
     @test DeepMDMolly.buffer(Float64, 3, 4) !== a   # no active workspace: a new array
 
     # A parameter gradient at dual displacements, twice under one workspace, equals the
