@@ -36,7 +36,7 @@ embedding_nets(d::DeepMDMolly.DescrptDPA2) = [d.repinit.embedding]
     @test !haskey(tree["model"]["descriptor"], "compress")   # a copy
     pots = ["compress" => DeepPotential(compressed)]
     name in NUMPY_COMPRESSED && push!(pots, "deepmd-kit" => DeepPotential(model_path("$(name)_dp_compressed")))
-    geo = name != "se_atten_v2_cmp"   # attention layers: only the type embedding is precompiled
+    geo = name != "se_atten_v2_cmp"   # attention layers: only the type embedding is precomputed
     for (label, pot) in pots
         @test all(net -> net isa DeepMDMolly.TabulatedNet, embedding_nets(pot.model.descriptor)) == geo
     end
@@ -100,6 +100,11 @@ end
     @test compress(tree; min_nbor_dist=0.8)["min_nbor_dist"] == 0.8
     @test_throws "strip" compress(read_dp(model_path("dpa1")); min_nbor_dist=1.0)     # concat mode
     @test_throws "cannot compress" compress(read_dp(model_path("dpa3")); min_nbor_dist=1.0)
+    @test_throws "already compressed" compress(read_pb(tf_model_path("se_e2_a_tf_compressed")); min_nbor_dist=1.0)
+    @test_throws "already compressed" compress(read_pb(tf_model_path("se_e2_r_tf_compressed")); min_nbor_dist=1.0)
+    @test_throws "already compressed" compress(read_pb(tf_model_path("se_e3_tf_compressed")); min_nbor_dist=1.0)
+    @test_throws "smaller than rcut" compress(tree; min_nbor_dist=4.0)
+    @test_throws "smaller than rcut" compress(tree; min_nbor_dist=5.0)
 end
 
 # The generic path (dual numbers through the tables) agrees with the hand-written one.

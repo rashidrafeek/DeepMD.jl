@@ -29,6 +29,10 @@ tree = compress(read_dp("model.dp"); min_nbor_dist=0.9)
 write_dp("compressed.dp", tree)
 pot = DeepPotential("compressed.dp")
 ```
+
+A tree from [`read_pb`](@ref) passed directly to [`load_model`](@ref) or
+[`DeepPotential`](@ref) is loaded with `.dp` (non-TensorFlow) neighbor and exclusion rules
+unless its node carries TensorFlow metadata (such as `se_atten` and DP+ZBL).
 """
 function compress(tree::AbstractDict; min_nbor_dist::Union{Real, Nothing}=nothing, step::Real=0.01,
                   extrapolate::Real=5)
@@ -70,10 +74,18 @@ function compress_model!(m::AbstractDict, dist, step, extrapolate)
     return m
 end
 
+function has_tabulated_networks(node::AbstractDict)
+    emb = get(node, "embeddings", nothing)
+    emb isa AbstractDict || return false
+    return any(net -> net isa AbstractDict && get(net, "@class", nothing) == "TabulatedEmbedding",
+               get(emb, "networks", ()))
+end
+
 function compress_descriptor!(d::AbstractDict, dist, step, extrapolate)
     kind = d["type"]
     kind == "hybrid" && return foreach(s -> compress_descriptor!(s, dist, step, extrapolate), d["list"])
-    already = kind == "dpa2" ? haskey(d["repinit_variable"], "compress") : haskey(d, "compress")
+    node = kind == "dpa2" ? d["repinit_variable"] : d
+    already = get(node, "compress", nothing) !== nothing || has_tabulated_networks(node)
     already && throw(ArgumentError("the $kind descriptor is already compressed"))
     if kind == "se_e2_a" || kind in ("se_e2_r", "se_r")
         radial = kind != "se_e2_a"
@@ -106,6 +118,7 @@ end
 # neighbor slot's statistics, between a neighbor at the cutoff (s = 0) and one at
 # min_nbor_dist; then rounded outward to integers.
 function input_range(vars::AbstractDict, rcut_smth, rcut, dist)
+    dist < rcut || throw(ArgumentError("min_nbor_dist ($dist) must be smaller than rcut ($rcut)"))
     davg, dstd = vars["@variables"]["davg"], vars["@variables"]["dstd"]   # (ncomp, nnei, ntypes)
     sw = dist < rcut_smth ? 1.0 : dist < rcut ? switch_value((dist - rcut_smth) / (rcut - rcut_smth)) : 0.0
     lower = [floor(minimum(-davg[c, 1, t] / dstd[c, 1, t] for c in axes(davg, 1))) for t in axes(davg, 3)]
@@ -183,7 +196,7 @@ function network_table(data::AbstractDict, ll, uu, step, extrapolate)
     stride0, stride1 = step, 10 * step
     xx = vcat(arange(ll, uu, stride0), arange(uu, extrapolate * uu, stride1), [extrapolate * uu])
     nspline = trunc(Int, (uu - ll) / stride0 + (extrapolate * uu - uu) / stride1)
-    length(xx) > nspline || throw(ArgumentError("table range [$ll, $uu] is too narrow for step $step"))
+    (nspline > 0 && length(xx) > nspline) || throw(ArgumentError("table range [$ll, $uu] is too narrow for step $step"))
     v, d1, d2 = network_derivatives(data, xx[1:(nspline + 1)])
     nfirst = trunc(Int, (uu - ll) / stride0)
     out = size(v, 1)

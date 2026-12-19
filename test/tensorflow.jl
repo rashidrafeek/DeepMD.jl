@@ -100,6 +100,20 @@ end
     @test compressed.energy ≈ plain.energy rtol = 1e-6
     @test compressed.forces ≈ plain.forces rtol = 1e-3
     @test_throws ArgumentError read_pb(model_path("se_e2_a"))   # an HDF5 file, not a graph
+
+    # DP+ZBL keeps TensorFlow neighbor selection across read_pb and write_dp round-trips.
+    zbl_pb = DeepPotential(tf_model_path("se_e2_a_tf_zbl"))
+    crowded = tf_config("crowded")
+    ref_zbl = evaluate(crowded.x, crowded.cell, crowded.types, zbl_pb; atomic=true)
+    zbl_tree = read_pb(tf_model_path("se_e2_a_tf_zbl"))
+    zbl_dp = write_dp(joinpath(mktempdir(), "se_e2_a_tf_zbl.dp"), zbl_tree)
+    for pot in (DeepPotential(zbl_tree), DeepPotential(zbl_dp))
+        @test all(spec -> spec.per_type, DeepMDMolly.neighbor_specs(pot.model))
+        @test allequal(DeepMDMolly.neighbor_specs(pot.model))
+        r = evaluate(crowded.x, crowded.cell, crowded.types, pot; atomic=true)
+        @test r.energy ≈ ref_zbl.energy atol = 1e-12
+        @test r.forces ≈ ref_zbl.forces atol = 1e-12
+    end
 end
 
 # With tot_ener_zero, deepmd-kit subtracts the mean atomic energy; this is not supported.

@@ -10,7 +10,8 @@ neighbor slots (`spec`: the nearest neighbors of any type, or in TensorFlow's DP
 descriptor's list), plus `out_bias`. For the pair of types `(tᵢ, tⱼ)`, `e` is a cubic spline
 on intervals of width `hh` from `rmin`: on interval `k`, with `u` the offset in units of
 `hh`, `e = ((a₃ u + a₂) u + a₁) u + a₀`, the coefficients `coefficients[:, k, tⱼ, tᵢ]`.
-Beyond `rcut` or the table's end, `e` is zero.
+Beyond `rcut` or the table's end, `e` is zero; distances below `rmin` throw an
+`ArgumentError`, matching deepmd-kit's PyTorch and TensorFlow backends.
 
 State: `out_bias` (one value per type).
 """
@@ -37,12 +38,15 @@ LuxCore.initialstates(::AbstractRNG, m::PairTabModel) = (; out_bias=zeros(ntypes
     nspline = size(m.coefficients, 2)
     rp = primal(r)
     (rp >= m.spec.rcut || rp >= m.rmin + nspline * m.hh) && return nothing
+    rp < oftype(rp, m.rmin) &&
+        throw(ArgumentError("pair distance $rp is below the pair table's lower bound $(m.rmin)"))
     uu = (r - oftype(rp, m.rmin)) / oftype(rp, m.hh)
-    k = trunc(Int, primal(uu))
-    return clamp(k, 0, nspline - 1) + 1, uu - k
+    k = clamp(trunc(Int, primal(uu)), 0, nspline - 1)
+    return k + 1, uu - k
 end
 
-@inline function pair_energy(m::PairTabModel, r, ti, tj)
+@inline function pair_energy(m::PairTabModel, r, ti, tj, active::Bool=true)
+    active || return zero(r)
     at = spline_interval(m, r)
     at === nothing && return zero(r)
     k, u = at
@@ -62,7 +66,8 @@ end
 function atomic_energies(m::PairTabModel, D, ctx, ps, st)
     on_device(D) && return host_energies(m, D, ctx, ps, st)
     r = dropdims(slot_distances(D, reshape(ctx.mask, 1, size(ctx.mask)...)); dims=1)
-    e = pair_energy.(Ref(m), r, reshape(ctx.types, 1, :), ctx.neighbor_types) .* ctx.mask
+    # Pass the mask into pair_energy so padding slots (distance 1.0) skip spline_interval without an ifelse broadcast.
+    e = pair_energy.(Ref(m), r, reshape(ctx.types, 1, :), ctx.neighbor_types, ctx.mask .> 0)
     return vec(sum(e; dims=1)) ./ 2 .+ per_atom(st.out_bias, ctx.types)
 end
 
@@ -316,9 +321,10 @@ function model_pullback(m::LinearModel, D::AbstractArray{T, 3}, ctx, ps, st) whe
 end
 
 function build_linear(data::AbstractDict, ::Type{T}; tensorflow::Bool=false) where {T}
+    tf = tensorflow || Bool(get(data, "tensorflow", false))
     type_map = Vector{String}(data["type_map"])
     nt = length(type_map)
-    built = [build_model(sub, T; tensorflow) for sub in data["models"]]
+    built = [build_model(sub, T; tensorflow=tf) for sub in data["models"]]
     models = Tuple(map(first, built))
     for sub in models
         sub.type_map == type_map ||

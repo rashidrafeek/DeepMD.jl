@@ -149,3 +149,13 @@ end
     @test evaluate(x, cell, types, pot; forces=false).energy ≈ e + 0.5 * length(types)
     @test evaluate(x, cell, types, pot; atomic=true).energy ≈ e + 0.5 * length(types)
 end
+
+@testset "huge nonperiodic extents" begin
+    for far in (1e10, 1e20)
+        cand = find_candidates([0.0 1.5 far; 0.0 0.0 far; 0.0 0.0 far], nothing, 4.0)
+        @test cand.offsets == [1, 2, 3, 3]
+        @test cand.neighbor == [2, 1]
+    end
+    s = DeepMDMolly.grid_shape(DeepMDMolly.SVector(1e308, 1.0, 1.0), 0.5, 2)
+    @test all(>=(1), s) && prod(s) <= 8 * 2 + 64
+end

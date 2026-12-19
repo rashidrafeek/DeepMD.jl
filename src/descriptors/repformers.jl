@@ -764,7 +764,7 @@ function repformers_pullback(b::DescrptBlockRepformers, g1_in::AbstractMatrix{T}
     g1 = activate(b.activation, g1_in)
     chunks = layer_chunks(nat, layer_values(b), D)
     states = gradient ? Any[(g1, g2, h2)] : nothing
-    for (l, p) in zip(b.layers, ps.layers)
+    for (k, (l, p)) in enumerate(zip(b.layers, ps.layers))
         g1n, g2n, h2n = similar(g1), similar(g2), similar(h2)
         foreach_chunk(chunks, D) do atoms
             (a, c, e), _ = repformer_layer_pullback(l, g1[:, atoms], chunk_neighbor_features(l, g1, index, atoms),
@@ -774,7 +774,7 @@ function repformers_pullback(b::DescrptBlockRepformers, g1_in::AbstractMatrix{T}
             h2n[:, :, atoms] .= e
         end
         g1, g2, h2 = g1n, g2n, h2n
-        gradient && push!(states, (g1, g2, h2))
+        gradient && k < length(b.layers) && push!(states, (g1, g2, h2))
     end
     gradient || return g1, nothing
 

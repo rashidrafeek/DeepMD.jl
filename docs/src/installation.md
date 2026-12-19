@@ -82,7 +82,10 @@ Check with `Threads.nthreads()`. See [Performance](@ref) for more.
 ## Get a model
 
 DeepMDMolly evaluates models trained with
-[deepmd-kit](https://github.com/deepmodeling/deepmd-kit); it cannot train them. You can
+[deepmd-kit](https://github.com/deepmodeling/deepmd-kit) (for CPU training of dense
+`se_e2_a` models in Julia, see the companion
+[DeepMDMollyTraining](https://github.com/rashidrafeek/DeepMDMolly.jl/tree/main/lib/DeepMDMollyTraining)
+package). You can
 train your own with deepmd-kit, or use one trained by others (for example from
 [AIS Square](https://www.aissquare.com/)) if its descriptor is supported. deepmd-kit's
 pretrained models, such as DPA-3.1-3M, cover the whole periodic table; see

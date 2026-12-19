@@ -139,7 +139,7 @@ restored_vector(ps, g) = reduce(vcat, restored(ps, g))
 # Zygote's, at real and dual displacements: with both embedding layouts, excluded types,
 # vacuum energies, tabulated networks, and types absent from the structure.
 @testset "parameter pullback: $name" for name in
-        ("se_e2_a", "se_e2_a_two_side", "se_e2_a_exclude", "se_e2_a_atom_ener", "se_e2_a_cmp")
+        ("se_e2_a", "se_e2_a_two_side", "se_e2_a_exclude", "se_e2_a_atom_ener", "se_e2_a_cmp_dp_compressed")
     model, ps, st = load_model(model_path(name))
     rng = Xoshiro(11)
     @testset "$config" for config in ("triclinic", "single_type")
@@ -154,6 +154,20 @@ restored_vector(ps, g) = reduce(vcat, restored(ps, g))
             reference = only(zygote_back(one(ForwardDiff.value(energy))))
             @test restored_vector(ps, g) ≈ restored_vector(ps, reference) rtol=1e-12
             config == "single_type" && @test g.fitting.nets[1] === nothing
+            if name == "se_e2_a_cmp_dp_compressed"
+                @test all(n -> n isa DeepMDMolly.TabulatedNet, model.descriptor.embeddings)
+                @test all(isnothing, g.descriptor.embeddings)
+                if config == "triclinic" && eltype(D) <: ForwardDiff.Dual
+                    real_grad(X) = last(DeepMDMolly.model_parameter_pullback(model, X, ctx, ps, st))(ones(size(X, 3)))
+                    h = 1e-6
+                    fd = (restored_vector(ps, real_grad(nb.D .+ h .* u)) .-
+                          restored_vector(ps, real_grad(nb.D .- h .* u))) ./ (0.6h) .+
+                         restored_vector(ps, real_grad(nb.D))
+                    got = restored_vector(ps, g)
+                    @test norm(got) > 0
+                    @test got ≈ fd rtol=1e-6
+                end
+            end
         end
     end
 end

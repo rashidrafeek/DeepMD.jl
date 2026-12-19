@@ -1,5 +1,7 @@
 # Forces and virials as derivatives of the energy, and the symmetries of the model.
 
+using ADTypes: AutoForwardDiff
+
 energy_at(pot, x, cell, types) = evaluate(x, cell, types, pot; forces=false).energy
 
 @testset "derivatives: $name" for name in SUPPORTED_MODELS
@@ -207,6 +209,50 @@ end
         end
     end
     @test_throws "smin_alpha" with_alpha(0.0)
+end
+
+@testset "PairTabModel: distance bounds" begin
+    coeffs = zeros(Float64, 4, 2, 1, 1)
+    coeffs[4, :, 1, 1] .= [10.0, 20.0]
+    coeffs[3, :, 1, 1] .= [2.0, 4.0]
+    m = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(3.0, [4], true), 1.5, 0.5, coeffs, ["A"], fill(false, 1, 1))
+    st = (; out_bias=zeros(Float64, 1))
+    pot = DeepPotential(m, NamedTuple(), st)
+    @test_throws "below the pair table's lower bound" evaluate([0.0 1.4; 0 0; 0 0], nothing, [1, 1], pot)
+    @test_throws "below the pair table's lower bound" evaluate([0.0 0.25; 0 0; 0 0], nothing, [1, 1], pot; forces=false)
+    @test evaluate([0.0 1.5; 0 0; 0 0], nothing, [1, 1], pot; forces=false).energy ≈ 10.0
+    @test evaluate([0.0 2.0; 0 0; 0 0], nothing, [1, 1], pot; forces=false).energy ≈ 20.0
+    # Empty slots (distance 1.0 in slot_distances) do not trigger the rmin = 1.5 lower bound.
+    @test evaluate(zeros(3, 1), nothing, [1], pot; forces=false).energy == 0.0
+    @test evaluate(zeros(3, 1), nothing, [1], pot).energy == 0.0
+    x175 = [0.0 1.75; 0 0; 0 0]
+    ref175 = evaluate(x175, nothing, [1, 1], pot)
+    @test ref175.energy ≈ 11.0
+    for backend in (AutoZygote(), AutoForwardDiff())
+        rb = evaluate(x175, nothing, [1, 1], DeepPotential(m, NamedTuple(), st; backend))
+        @test rb.energy ≈ ref175.energy
+        @test rb.forces ≈ ref175.forces atol = 1e-12
+        r0 = evaluate(zeros(3, 1), nothing, [1], DeepPotential(m, NamedTuple(), st; backend))
+        @test r0.energy == 0.0 && all(iszero, r0.forces)
+    end
+    # Float32 exact lower bound and padding above rcut.
+    m32 = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(4.1, [4], true), 0.01, 0.01,
+                                   Float32.(coeffs), ["A"], fill(false, 1, 1))
+    @test DeepMDMolly.spline_interval(m32, Float32(0.01)) == (1, 0.0f0)
+    @test_throws "below the pair table's lower bound" DeepMDMolly.spline_interval(m32, prevfloat(Float32(0.01)))
+    m32_pad = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(4.1, [4], true), 1.5, 0.5,
+                                       Float32.(coeffs), ["A"], fill(false, 1, 1))
+    @test evaluate(zeros(3, 1), nothing, [1], DeepPotential(m32_pad, NamedTuple(), (; out_bias=zeros(Float32, 1)));
+                   forces=false).energy == 0.0f0
+    # Upper-end rounding clamps k before computing offset uu - k.
+    m_round = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(5.0, [4], true), 0.0, 0.7,
+                                       zeros(Float64, 4, 5, 1, 1), ["A"], fill(false, 1, 1))
+    @test DeepMDMolly.spline_interval(m_round, prevfloat(3.5)) == (5, 1.0)
+    m_round32 = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(3.0, [4], true), 0.1, 0.7,
+                                         zeros(Float32, 4, 3, 1, 1), ["A"], fill(false, 1, 1))
+    @test DeepMDMolly.spline_interval(m_round32, prevfloat(Float32(0.1 + 3 * 0.7))) == (3, 1.0f0)
+    zbl = DeepPotential(model_path("dpa1_zbl"))
+    @test_throws "below the pair table's lower bound" evaluate([0.0 0.005; 0 0; 0 0], nothing, [1, 2], zbl)
 end
 
 # deepmd-kit's exponential switch w = exp(-e) with e = exp(20 (r - rmin) / rmin) has the

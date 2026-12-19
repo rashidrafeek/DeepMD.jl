@@ -250,7 +250,7 @@ function build_tabulated(data::AbstractDict, ::Type{T}) where {T}
 end
 
 # For descriptors that keep the outputs (se_e2_r, se_e3).
-function net_with_pullback(net::TabulatedNet, x::AbstractMatrix{<:CPUFloat}, ps)
+function net_with_pullback(net::TabulatedNet, x::AbstractMatrix{<:RuleFloat}, ps)
     return tabulate(net, x), Δy -> (tabulate_pullback(net, x, Δy), ChainRulesCore.NoTangent())
 end
 

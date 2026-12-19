@@ -172,11 +172,13 @@ end
 # Bins at least `width` wide; fewer, larger ones for points spread thinly (a cluster in a
 # large region).
 function grid_shape(extent, width, npoints)
-    shape = max.(1, floor.(Int, extent ./ width))
-    while prod(shape) > 8 * npoints + 64
-        shape = max.(1, shape .÷ 2)
+    limit = 8 * npoints + 64
+    raw = max.(1.0, floor.(Float64.(extent) ./ Float64(width)))
+    raw = ifelse.(isfinite.(raw), raw, Float64(limit))
+    while !(prod(raw) <= limit)
+        raw = max.(1.0, floor.(raw ./ 2))
     end
-    return shape
+    return Int.(raw)
 end
 
 bin_of(lo, width, shape, p) = clamp.(floor.(Int, (p - lo) ./ width) .+ 1, 1, shape)

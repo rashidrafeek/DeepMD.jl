@@ -22,9 +22,11 @@ a *fitting network* maps that vector to the atom's energy. In the newer *message
 models, DPA-2 and DPA-3, the atoms also exchange information with their neighbors over
 several layers, so an atom's energy depends on atoms further away too.
 
-[deepmd-kit](https://github.com/deepmodeling/deepmd-kit) trains these models.
-DeepMDMolly reimplements their evaluation (inference), so that a trained model can be used
-from Julia. It does not train models.
+[deepmd-kit](https://github.com/deepmodeling/deepmd-kit) trains these models, and
+DeepMDMolly focuses on evaluating them from Julia. For training dense `se_e2_a` models
+directly on the CPU (fine-tuning or from scratch), see the companion
+[DeepMDMollyTraining](https://github.com/rashidrafeek/DeepMDMolly.jl/tree/main/lib/DeepMDMollyTraining)
+package.
 
 ## Features
 

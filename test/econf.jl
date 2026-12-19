@@ -38,4 +38,19 @@ end
     @test (DeepMDMolly.econf_embedding("N") .* sqrt(118))[5:10] == [-1, 1, -1, 1, -1, 1]
     @test sum(values(DeepMDMolly.electron_configuration("Og"))) == 118
     @test_throws "not an element" DeepMDMolly.econf_embedding("Xx")
+    digest = let h = UInt64(0xcbf29ce484222325)
+        for (z, el) in enumerate(DeepMDMolly.ELEMENTS)
+            @test sum(values(DeepMDMolly.electron_configuration(el))) == z
+            raw = Int8.(round.(DeepMDMolly.econf_embedding(el) .* sqrt(DeepMDMolly.ECONF_DIM)))
+            @test length(raw) == DeepMDMolly.ECONF_DIM
+            @test all(x -> x in (-1, 1), raw)
+            @test count(==(1), raw) == z
+            @test all(k -> (raw[k], raw[k + 1]) in ((-1, -1), (-1, 1), (1, 1)), 1:2:(DeepMDMolly.ECONF_DIM - 1))
+            for b in reinterpret(UInt8, raw)
+                h = (h ⊻ UInt64(b)) * 0x100000001b3
+            end
+        end
+        h
+    end
+    @test digest == 0x46def717ae9071f7
 end

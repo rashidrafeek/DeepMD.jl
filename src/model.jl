@@ -234,7 +234,9 @@ end
 
 Load a deepmd-kit energy model from a `.dp` file or a TensorFlow frozen model (`.pb`,
 see [`read_pb`](@ref)). Convert PyTorch models with `dp convert-backend model.pth model.dp`.
-A model tree (from [`read_dp`](@ref), or [`compress`](@ref)) is loaded as from a `.dp` file.
+A model tree (from [`read_dp`](@ref), or [`compress`](@ref)) is loaded as from a `.dp` file
+(so a tree from [`read_pb`](@ref) uses `.dp` neighbor and exclusion rules unless the tree
+marks TensorFlow-specific semantics, such as `se_atten` and DP+ZBL).
 Returns the model as a Lux layer ([`EnergyModel`](@ref), or for DP+ZBL and other
 combinations a [`LinearModel`](@ref)) with its parameters and state, converted to
 `precision`.

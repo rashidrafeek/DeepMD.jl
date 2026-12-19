@@ -561,7 +561,7 @@ function repflows_pullback(b::DescrptBlockRepflows, node_in::AbstractMatrix{T}, 
     layer_args(l, p, node, edge, angle, Y, atoms) =
         (l, node[:, atoms], neighbor_features(Y, index[:, atoms]), edge[:, :, atoms], h2[:, :, atoms],
          angle[:, :, :, atoms], mask[:, atoms], sw[:, atoms], a_mask[:, atoms], a_sw[:, atoms], p)
-    for (l, p) in zip(b.layers, ps.layers)
+    for (k, (l, p)) in enumerate(zip(b.layers, ps.layers))
         Y = neighbor_rows(p, node)
         nodes, edges, angles = similar(node), similar(edge), similar(angle)
         foreach_chunk(chunks, D) do atoms
@@ -571,7 +571,7 @@ function repflows_pullback(b::DescrptBlockRepflows, node_in::AbstractMatrix{T}, 
             angles[:, :, :, atoms] .= ang
         end
         node, edge, angle = nodes, edges, angles
-        gradient && push!(states, (node, edge, angle))
+        gradient && k < length(b.layers) && push!(states, (node, edge, angle))
     end
     gradient || return node, nothing
 
