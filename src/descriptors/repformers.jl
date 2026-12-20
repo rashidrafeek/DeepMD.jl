@@ -440,15 +440,37 @@ layer_chunks(nat, values, x::AbstractArray) = layer_chunks(nat, values; target_b
     foreach_chunk(f, chunks, x)
 
 `f(atoms)` for each chunk of atoms: on all threads for CPU arrays `x` (with BLAS on one
-thread), one after the other on devices, which run each chunk in parallel.
+thread and one [`Workspace`](@ref) reused across the chunks of each worker task), one
+after the other on devices, which run each chunk in parallel.
 """
+function chunk_worker(f, chunks, next::Threads.Atomic{Int})
+    ws = Workspace()
+    n = length(chunks)
+    while true
+        k = Threads.atomic_add!(next, 1)
+        k > n && break
+        with_workspace(() -> f(chunks[k]), ws)
+    end
+    return nothing
+end
+
 function foreach_chunk(f, chunks, x::AbstractArray)
     if on_device(x)
         foreach(f, chunks)
     else
         with_one_blas_thread() do
-            Threads.@threads :dynamic for atoms in chunks
-                f(atoms)
+            n = length(chunks)
+            ntasks = min(Threads.nthreads(), n)
+            if ntasks <= 1
+                ws = Workspace()
+                for atoms in chunks
+                    with_workspace(() -> f(atoms), ws)
+                end
+            else
+                next = Threads.Atomic{Int}(1)
+                @sync for _ in 1:ntasks
+                    Threads.@spawn chunk_worker(f, chunks, next)
+                end
             end
         end
     end

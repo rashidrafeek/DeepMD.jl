@@ -28,9 +28,9 @@ model_parameter_pullback(m, D, ctx, ps, st) = nothing
 function model_parameter_pullback(m::EnergyModel{<:DescrptSeA, <:EnergyFitting},
                                   D::Array{<:RuleFloat, 3}, ctx, ps, st)
     d, f = m.descriptor, m.fitting
-    desc, back_desc = ChainRulesCore.rrule(se_a_forward, d, D, ctx, ps.descriptor.embeddings,
-                                           per_atom(st.descriptor.davg, ctx.types),
-                                           per_atom(st.descriptor.dstd, ctx.types))
+    desc, back_desc = se_a_with_pullback(d, D, ctx, ps.descriptor.embeddings,
+                                         per_atom(st.descriptor.davg, ctx.types),
+                                         per_atom(st.descriptor.dstd, ctx.types); need_input=false)
     e, back_fit = ChainRulesCore.rrule(fitting_forward, f, desc, ctx, ps.fitting.nets,
                                        fitting_inputs(f, ctx, st.fitting))
     # As `atomic_energies` and `fitting_energies`.
@@ -39,7 +39,7 @@ function model_parameter_pullback(m::EnergyModel{<:DescrptSeA, <:EnergyFitting},
     function parameter_pullback(Δe)
         Δe = exclude_atoms(f.excluded, exclude_atoms(m.atom_excluded, Δe, ctx.types), ctx.types)
         _, _, Δdesc, _, Δnets, _ = back_fit(Δe)
-        Δeps = back_desc(Δdesc)[5]
+        _, Δeps = back_desc(Δdesc)
         return (; descriptor=(; embeddings=plain_tangent(Δeps)),
                 fitting=(; nets=plain_tangent(Δnets)))
     end

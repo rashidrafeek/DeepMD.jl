@@ -134,8 +134,8 @@ end
 # form, the contractions as batched products, and the networks through their layers'
 # rrules (see `contract_pullback`; tabulated networks are fused with the contraction).
 # Zygote's generic version spends most of its time on this glue.
-function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::AbstractArray{T, 3}, ctx, eps,
-                              davg, dstd) where {T <: RuleFloat}
+function se_a_with_pullback(d::DescrptSeA, D::AbstractArray{T, 3}, ctx, eps, davg, dstd;
+                            need_input::Bool=true) where {T <: RuleFloat}
     nnei, nat = size(D, 2), size(D, 3)
     axis = d.axis_neuron
     ng = out_dims(first(d.embeddings))
@@ -143,7 +143,7 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Abstract
     Tm = scratch_zeros(D, T, ng, 4, nat)
     saved = map(embedding_blocks(d, ctx)) do (net, slots, atoms)
         Tb, back = contract_pullback(d.embeddings[net], scratch_index(Rn, :, slots, atoms), eps[net],
-                                     view(ctx.mask, slots, atoms))
+                                     view(ctx.mask, slots, atoms); need_input)
         view(Tm, :, :, atoms) .+= Tb
         (; net, slots, atoms, back)
     end
@@ -152,57 +152,78 @@ function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::Abstract
     desc = reshape(bmm(T1, batched_transpose(Tm)), axis * ng, nat)
 
     function se_a_pullback(Δ)
+        if !need_input && all(net -> net isa TabulatedNet, d.embeddings)
+            return ChainRulesCore.NoTangent(), ChainRulesCore.@thunk([ChainRulesCore.NoTangent() for _ in eps])
+        end
         Δout = reshape(ChainRulesCore.unthunk(Δ), axis, ng, nat)
         # desc = T1 Tᵀ: ΔT = Δoutᵀ T1, plus Δout T on the first axis rows.
         ΔT = bmm(batched_transpose(Δout), T1)
         view(ΔT, 1:axis, :, :) .+= bmm(Δout, Tm)
         ΔT ./= d.original_nnei
-        ΔRn = scratch_zeros(D, T, 4, nnei, nat)
+        ΔRn = need_input ? scratch_zeros(D, T, 4, nnei, nat) : nothing
         Δeps = Any[ChainRulesCore.ZeroTangent() for _ in eps]   # nets of absent types stay zero
         for (; net, slots, atoms, back) in saved
             ΔRb, Δeps[net] = back(scratch_index(ΔT, :, :, atoms))
-            view(ΔRn, :, slots, atoms) .+= ΔRb
+            need_input && (view(ΔRn, :, slots, atoms) .+= ΔRb)
         end
-        ΔD = normalized_env_pullback(d, ΔRn, D, ctx, dstd)
+        ΔD = need_input ? normalized_env_pullback(d, ΔRn, D, ctx, dstd) : ChainRulesCore.NoTangent()
         Δeps_all = ChainRulesCore.@thunk [ChainRulesCore.unthunk(Δeps[k]) for k in eachindex(Δeps)]
-        no = ChainRulesCore.NoTangent()
-        return no, no, ΔD, no, Δeps_all, no, no
+        return ΔD, Δeps_all
     end
     return desc, se_a_pullback
 end
 
+function ChainRulesCore.rrule(::typeof(se_a_forward), d::DescrptSeA, D::AbstractArray{T, 3}, ctx, eps,
+                              davg, dstd) where {T <: RuleFloat}
+    desc, back = se_a_with_pullback(d, D, ctx, eps, davg, dstd; need_input=true)
+    function se_a_rrule_pullback(Δ)
+        ΔD, Δeps_all = back(Δ)
+        no = ChainRulesCore.NoTangent()
+        return no, no, ΔD, no, Δeps_all, no, no
+    end
+    return desc, se_a_rrule_pullback
+end
+
 """
-    contract_pullback(net, R, ps, mask) -> (T, pullback)
+    contract_pullback(net, R, ps, mask; need_input=true) -> (T, pullback)
 
 One block's `T = Σⱼ g(R[1, j]) ⊗ R[:, j]` (ng × 4 × natoms) for `R` (4 × nslot × natoms),
 and a pullback `ΔT -> (ΔR, Δps)`. This method evaluates the network through its layers'
 pullbacks and contracts with batched products; tabulated networks fuse the two. `ΔR` is
 needed only where `mask` is nonzero, since padding does not depend on the positions, but
-the parameters' gradient takes every slot.
+the parameters' gradient takes every slot. With `need_input = false`, `ΔR` and the
+embedding's input gradient are skipped.
 """
-function contract_pullback(net, R::AbstractArray{T, 3}, ps, mask) where {T}
+function contract_pullback(net, R::AbstractArray{T, 3}, ps, mask; need_input::Bool=true) where {T}
     ng, nslot, nat = out_dims(net), size(R, 2), size(R, 3)
     s = reshape(scratch_index(R, 1:1, :, :), 1, :)
     rows = shared_padding(s, mask)
     if rows === nothing
-        g, back = net_with_pullback(net, s, ps)
+        g, back = net_with_pullback(net, s, ps; need_input)
         g3 = reshape(g, ng, nslot, nat)
     else
-        gc, back_rows = net_with_pullback(net, rows.input, ps)
+        gc, back_rows = net_with_pullback(net, rows.input, ps; need_input)
         g3 = expand_rows(gc, rows, nslot, nat)
         back = Δg -> begin
             Δsc, Δps = back_rows(collapse_rows(Δg, rows))
-            return spread_rows(Δsc, rows, mask), Δps
+            return need_input ? spread_rows(Δsc, rows, mask) : ChainRulesCore.NoTangent(), Δps
         end
     end
+    Tb = bmm(g3, batched_transpose(R))
+    g3_saved = need_input ? g3 : nothing
     function contract_back(ΔT)
+        if !need_input
+            net isa TabulatedNet && return ChainRulesCore.NoTangent(), ChainRulesCore.NoTangent()
+            _, Δps = back(reshape(bmm(ΔT, R), ng, :))
+            return ChainRulesCore.NoTangent(), Δps
+        end
         # T = Σ g Rᵀ: Δg = ΔT R and ΔR = ΔTᵀ g, plus the embedding input's gradient.
         Δs, Δps = back(reshape(bmm(ΔT, R), ng, :))
-        ΔR = bmm(batched_transpose(ΔT), g3)
+        ΔR = bmm(batched_transpose(ΔT), g3_saved)
         view(ΔR, 1, :, :) .+= reshape(Δs, nslot, nat)
         return ΔR, Δps
     end
-    return bmm(g3, batched_transpose(R)), contract_back
+    return Tb, contract_back
 end
 
 # Padded slots (mask 0) have an environment matrix row that does not depend on the

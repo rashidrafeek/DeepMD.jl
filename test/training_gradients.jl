@@ -202,6 +202,12 @@ end
             ΔT = randn(rng, DeepMDMolly.out_dims(net), 4, nat)
             T, back = DeepMDMolly.contract_pullback(net, R, p, mask)
             ΔR, Δp = back(ΔT)
+            T_np, back_np = DeepMDMolly.contract_pullback(net, R, p, mask; need_input=false)
+            ΔR_np, Δp_np = back_np(ΔT)
+            @test T_np == T
+            @test ΔR_np isa DeepMDMolly.ChainRulesCore.NoTangent
+            @test restored_vector(p, DeepMDMolly.ChainRulesCore.unthunk(Δp_np)) ≈
+                  restored_vector(p, DeepMDMolly.ChainRulesCore.unthunk(Δp)) rtol=1e-14
             reference(R, p) = sum(ΔT .* DeepMDMolly.embed_contract(net, p, R))
             gR, gp = Zygote.gradient(reference, R, p)
             v(x) = ForwardDiff.value.(x)

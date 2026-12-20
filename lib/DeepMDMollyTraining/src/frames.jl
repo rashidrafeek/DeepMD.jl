@@ -195,7 +195,6 @@ function frame_gradient(run, frame, weights; intensive=true)
 end
 
 function frame_gradient(run, frame, weights, nb, order, ctx, intensive)
-    E(D, p) = DeepMDMolly.total_energy(D, run.model, p, run.st, ctx)
     ws = workspaces()
     n = length(frame.types)
     m = size_norm(n, intensive)
@@ -205,10 +204,7 @@ function frame_gradient(run, frame, weights, nb, order, ctx, intensive)
         error = frame.energy === nothing ? 0.0 : (energy - frame.energy)^2 / m
         return (; energy=error, forces=0.0, virial=0.0), restore_gradient(run.ps, raw, c)
     end
-    energy, G = DeepMDMolly.with_workspace(ws.forces) do
-        energy, back = Zygote.pullback(D -> E(D, run.ps), nb.D)
-        energy, only(back(one(energy)))
-    end
+    energy, G = DeepMDMolly.with_workspace(() -> displacement_gradient(run, nb.D, ctx), ws.forces)
     pred = (; energy, DeepMDMolly.forces_virial(G, nb, order)...)
     c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
     a = frame.forces === nothing ? zeros(3, n) :
@@ -219,6 +215,18 @@ function frame_gradient(run, frame, weights, nb, order, ctx, intensive)
     dual = ForwardDiff.Dual{GeometryTangent}.(nb.D, u)
     raw = last(DeepMDMolly.with_workspace(() -> parameter_gradient(run, dual, ctx), ws.mixed))
     return component_errors(pred, frame; intensive), restore_gradient(run.ps, raw, c)
+end
+
+# The energy and its displacement gradient: through the hand-written derivatives on CPU
+# arrays, through Zygote otherwise. Avoiding Zygote keeps first-update compilation short
+# and avoids the Julia 1.13 Zygote/Distributions clash when Molly is also loaded.
+function displacement_gradient(run, D, ctx)
+    if D isa Array{<:DeepMDMolly.CPUFloat, 3}
+        e, back = DeepMDMolly.model_pullback(run.model, D, ctx, run.ps, run.st)
+        return sum(e), back(fill!(similar(e), one(eltype(e))))
+    end
+    energy, back = Zygote.pullback(x -> DeepMDMolly.total_energy(x, run.model, run.ps, run.st, ctx), D)
+    return energy, only(back(one(energy)))
 end
 
 # The energy and its parameter gradient at displacements D: through the hand-written

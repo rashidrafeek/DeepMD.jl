@@ -234,9 +234,10 @@ end
 # method, which stores the outputs.
 embed_contract(net::TabulatedNet, ps, R::Array{<:CPUFloat, 3}) = tabulated_contract(net, R)
 
-function contract_pullback(net::TabulatedNet, R::Array{<:CPUFloat, 3}, ps, mask)
+function contract_pullback(net::TabulatedNet, R::Array{<:CPUFloat, 3}, ps, mask; need_input::Bool=true)
     T = tabulated_contract(net, R)
-    return T, ΔT -> (tabulated_contract_pullback(net, R, ΔT, mask), ChainRulesCore.NoTangent())
+    return T, ΔT -> (need_input ? tabulated_contract_pullback(net, R, ΔT, mask) : ChainRulesCore.NoTangent(),
+                     ChainRulesCore.NoTangent())
 end
 
 # deepmd-kit stores each table as (nintervals, 6 × out) row-major, read as (6 × out, nintervals).
@@ -250,8 +251,9 @@ function build_tabulated(data::AbstractDict, ::Type{T}) where {T}
 end
 
 # For descriptors that keep the outputs (se_e2_r, se_e3).
-function net_with_pullback(net::TabulatedNet, x::AbstractMatrix{<:RuleFloat}, ps)
-    return tabulate(net, x), Δy -> (tabulate_pullback(net, x, Δy), ChainRulesCore.NoTangent())
+function net_with_pullback(net::TabulatedNet, x::AbstractMatrix{<:RuleFloat}, ps; need_input::Bool=true)
+    return tabulate(net, x), Δy -> (need_input ? tabulate_pullback(net, x, Δy) : ChainRulesCore.NoTangent(),
+                                    ChainRulesCore.NoTangent())
 end
 
 # deepmd-kit's NumPy backend (`dp --dp compress`) keeps the networks and adds the tables

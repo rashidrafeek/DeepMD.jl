@@ -71,8 +71,7 @@ function fused_layer(l::DPLayer, x::Matrix{T}, ps, keep::Bool) where {T}
     mode = residual_mode(l)
     !l.use_timestep && mode == 0 && return a, a, z
     y = keep ? buffer(T, size(a)) : a
-    idt = l.use_timestep ? ps.idt : ones(T, l.out_dims)
-    finish_layer!(y, a, x, idt, Val(mode))
+    finish_layer!(y, a, x, l.use_timestep ? ps.idt : nothing, Val(mode))
     return y, a, z
 end
 
@@ -90,6 +89,26 @@ end
 output_derivative(f) = f isa Union{typeof(tanh), typeof(identity), typeof(NNlib.sigmoid)}
 
 # y = a .* idt + residual (y may be a), in loops over contiguous column segments.
+function finish_layer!(y::Matrix{T}, a::Matrix{T}, x::Matrix{T}, ::Nothing, ::Val{mode}) where {T, mode}
+    n_out, n = size(y)
+    n_in = size(x, 1)
+    @inbounds for j in 1:n
+        if mode == 2
+            @simd for i in 1:n_in
+                y[i, j] = a[i, j] + x[i, j]
+            end
+            @simd for i in (n_in + 1):n_out
+                y[i, j] = a[i, j] + x[i - n_in, j]
+            end
+        elseif mode == 1
+            @simd for i in 1:n_out
+                y[i, j] = a[i, j] + x[i, j]
+            end
+        end
+    end
+    return y
+end
+
 function finish_layer!(y::Matrix{T}, a::Matrix{T}, x::Matrix{T}, idt, ::Val{mode}) where {T, mode}
     n_out, n = size(y)
     n_in = size(x, 1)
@@ -136,7 +155,29 @@ function activate!(::typeof(tanh), y::Array{T}) where {T <: CPUFloat}
     return y
 end
 
-function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMatrix{T}, ps) where {T <: RuleFloat}
+function sum_rows(A::Matrix{T}) where {T}
+    out = zeros(T, size(A, 1))
+    @inbounds for j in axes(A, 2)
+        @simd for i in axes(A, 1)
+            out[i] += A[i, j]
+        end
+    end
+    return out
+end
+sum_rows(A::AbstractMatrix) = vec(sum(A; dims=2))
+
+function sum_product_rows(A::Matrix{TA}, B::Matrix{TB}) where {TA, TB}
+    out = zeros(promote_type(TA, TB), size(A, 1))
+    @inbounds for j in axes(A, 2)
+        @simd for i in axes(A, 1)
+            out[i] += A[i, j] * B[i, j]
+        end
+    end
+    return out
+end
+sum_product_rows(A::AbstractMatrix, B::AbstractMatrix) = vec(sum(A .* B; dims=2))
+
+function layer_with_pullback(l::DPLayer, x::AbstractMatrix{T}, ps; need_input::Bool=true) where {T <: RuleFloat}
     y, a, z = fused_layer(l, x, ps, true)
     function layer_pullback(Δ)
         Δy = ChainRulesCore.unthunk(Δ)
@@ -147,18 +188,32 @@ function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMa
         else
             @. Δz = Δy * activation_derivative(f, z, a)
         end
-        Δx = mm(ps.weight', Δz)
-        mode, n_in = residual_mode(l), l.in_dims
-        mode == 1 && (Δx .+= Δy)
-        mode == 2 && (Δx .+= view(Δy, 1:n_in, :) .+ view(Δy, (n_in + 1):(2n_in), :))
+        Δx = if need_input
+            dx = mm(ps.weight', Δz)
+            mode, n_in = residual_mode(l), l.in_dims
+            mode == 1 && (dx .+= Δy)
+            mode == 2 && (dx .+= view(Δy, 1:n_in, :) .+ view(Δy, (n_in + 1):(2n_in), :))
+            dx
+        else
+            ChainRulesCore.NoTangent()
+        end
         # Forces need only Δx; the parameter gradient is built only if requested, and is
         # newly allocated since it leaves the evaluation.
         Δps = ChainRulesCore.@thunk (; weight=mm(Δz, x'; fresh=true),
-                                       bias=l.use_bias ? vec(sum(Δz; dims=2)) : T[],
-                                       idt=l.use_timestep ? vec(sum(Δy .* a; dims=2)) : T[])
-        return ChainRulesCore.NoTangent(), ChainRulesCore.NoTangent(), Δx, Δps
+                                       bias=l.use_bias ? sum_rows(Δz) : T[],
+                                       idt=l.use_timestep ? sum_product_rows(Δy, a) : T[])
+        return Δx, Δps
     end
     return y, layer_pullback
+end
+
+function ChainRulesCore.rrule(::typeof(layer_forward), l::DPLayer, x::AbstractMatrix{T}, ps) where {T <: RuleFloat}
+    y, back = layer_with_pullback(l, x, ps; need_input=true)
+    function layer_rrule_pullback(Δ)
+        Δx, Δps = back(Δ)
+        return ChainRulesCore.NoTangent(), ChainRulesCore.NoTangent(), Δx, Δps
+    end
+    return y, layer_rrule_pullback
 end
 
 """
@@ -190,17 +245,17 @@ max_width(net::DPNet) = maximum(l.out_dims for l in net.layers)
 The network output and a pullback `Δy -> (Δx, Δps)` composed from the layers' rrules,
 with `Δps` a thunk. Used by hand-written descriptor derivatives.
 """
-function net_with_pullback(net::DPNet, x::AbstractMatrix{<:RuleFloat}, ps)
+function net_with_pullback(net::DPNet, x::AbstractMatrix{<:RuleFloat}, ps; need_input::Bool=true)
     pullbacks = Any[]
     y = x
-    for (l, p) in zip(net.layers, ps)
-        y, pb = ChainRulesCore.rrule(layer_forward, l, y, p)
+    for (k, (l, p)) in enumerate(zip(net.layers, ps))
+        y, pb = layer_with_pullback(l, y, p; need_input=k > 1 || need_input)
         push!(pullbacks, pb)
     end
     function net_pullback(Δy)
         Δps = Vector{Any}(undef, length(pullbacks))
         for k in length(pullbacks):-1:1
-            _, _, Δy, Δps[k] = pullbacks[k](Δy)
+            Δy, Δps[k] = pullbacks[k](Δy)
         end
         return Δy, ChainRulesCore.@thunk(Tuple(ChainRulesCore.unthunk.(Δps)))
     end
