@@ -19,6 +19,21 @@
         @test continued.permutation == uninterrupted.permutation
         @test continued.cursor == uninterrupted.cursor
         @test continued.history == uninterrupted.history
+        # Callback fires once per step and can checkpoint mid-run without changing the trajectory.
+        seen_steps = Int[]
+        cb_ckpt = joinpath(dir, "cb.h5")
+        cb_run = fit(initial, frames; steps=5, kwargs..., callback=r -> begin
+            push!(seen_steps, r.step)
+            r.step == 2 && save_checkpoint(cb_ckpt, r)
+        end)
+        @test seen_steps == [1, 2, 3, 4, 5]
+        @test cb_run.ps == uninterrupted.ps
+        @test cb_run.history == uninterrupted.history
+        cb_cont_steps = Int[]
+        cb_cont = fit(resume(cb_ckpt), frames; steps=3, callback=r -> push!(cb_cont_steps, r.step))
+        @test cb_cont_steps == [3, 4, 5]
+        @test cb_cont.ps == uninterrupted.ps
+        @test cb_cont.history == uninterrupted.history
         @test_throws ArgumentError fit(restored, reverse(frames); steps=1)
         # Overwriting an existing checkpoint is also supported.
         save_checkpoint(checkpoint, continued)

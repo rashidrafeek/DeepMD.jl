@@ -34,10 +34,14 @@ momentum would otherwise still move the parameters).
 before every update from the count of completed updates, and scales pair loss weights
 by `lr / start_lr`. Without it the optimizer's own rate stays fixed and pair weights
 use their start values. Like the loss and optimizer, it is kept on continuation.
+
+If `callback` is provided, `callback(run)` is invoked after each update (for logging,
+periodic validation, or checkpointing without restarting `fit` and rescanning `data`).
+Callbacks must not mutate `run`.
 """
 function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
              loss=initial.loss, optimizer=nothing, batchsize=initial.batchsize, rng=nothing,
-             learning_rate=nothing)
+             learning_rate=nothing, callback=nothing)
     steps >= 0 || throw(ArgumentError("steps must be nonnegative"))
     batchsize > 0 || throw(ArgumentError("batchsize must be positive"))
     isempty(data) && throw(ArgumentError("empty training data"))
@@ -101,6 +105,7 @@ function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
         run.cursor = last + 1
         run.step += 1
         push!(run.history, (; step=run.step, loss=value))
+        callback === nothing || callback(run)
     end
     validation === nothing || push!(run.history, (; step=run.step, validation=metrics(run, validation)))
     run

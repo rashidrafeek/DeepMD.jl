@@ -88,7 +88,9 @@ use the backend-neutral DeePMD format for deployment. Both writers use a
 temporary file in the destination directory and an atomic rename.
 
 Validation is evaluated at the end of each `fit` call and has no effect on
-the training gradient or normalization.
+the training gradient or normalization. Pass `callback=run -> ...` to `fit` for
+periodic logging, validation or checkpointing after each update without restarting
+`fit` and rescanning the dataset; callbacks must not mutate `run`.
 
 ## Learning-rate and loss schedules
 
@@ -147,6 +149,10 @@ are saved in `run.tree["training_initialization"]`.
 `resnet_dt` sets residual time steps in the embedding networks and
 `fitting_resnet_dt` (default: the same) in the fitting networks, like
 deepmd-kit's `descriptor.resnet_dt` and `fitting_net.resnet_dt`.
+`activation` chooses the hidden-layer activation (default `"tanh"`, any name
+supported by DeepMDMolly such as `"gelu"` or `"silu"`).
+`initialize` also records the closest training neighbor distance in `run.tree["min_nbor_dist"]`
+so exported models can be compressed directly with `compress(read_dp("fitted.dp"))`.
 
 Use `warmstart(path; precision=Float32)` or `SeE2ASpec(...; precision=Float32)`
 for single-precision parameters. Checkpoints require matching Julia, core,
