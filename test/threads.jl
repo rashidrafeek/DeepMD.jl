@@ -28,9 +28,107 @@ end
 println(Threads.nthreads(), " ", worst)
 """
 
+const WORKSPACE_CHECK = """
+using DeepMDMolly
+nchunks = 32
+chunks = [k:k for k in 1:nchunks]
+counts = zeros(Int, nchunks)
+ws_ids = zeros(UInt, nchunks)
+task_ids = zeros(UInt, nchunks)
+active = Set{UInt}()
+lck = ReentrantLock()
+arrived = Threads.Atomic{Int}(0)
+overlap = Threads.Atomic{Bool}(false)
+corrupted = Threads.Atomic{Bool}(false)
+missing_ws = Threads.Atomic{Bool}(false)
+reused_outer = Threads.Atomic{Bool}(false)
+outer_ws = DeepMDMolly.Workspace()
+dummy = zeros(Float64, 1)
+
+DeepMDMolly.with_workspace(outer_ws) do
+    outer_buf = DeepMDMolly.buffer(Float64, 8)
+    fill!(outer_buf, -1.0)
+    next_before = outer_ws.next
+    t0 = time()
+    DeepMDMolly.foreach_chunk(chunks, dummy) do atoms
+        k = first(atoms)
+        ws = DeepMDMolly.current_workspace()
+        if !(ws isa DeepMDMolly.Workspace)
+            missing_ws[] = true
+            return
+        end
+        id = objectid(ws)
+        id == objectid(outer_ws) && (reused_outer[] = true)
+        lock(lck) do
+            id in active && (overlap[] = true)
+            push!(active, id)
+            counts[k] += 1
+            ws_ids[k] = id
+            task_ids[k] = objectid(current_task())
+        end
+        buf = DeepMDMolly.buffer(Float64, 64)
+        val = Float64(k)
+        fill!(buf, val)
+        # Hold the first four workers together so any shared workspace overlaps deterministically.
+        if Threads.atomic_add!(arrived, 1) < Threads.nthreads()
+            while arrived[] < Threads.nthreads() && (time() - t0) < 2.0
+                yield()
+            end
+        else
+            yield()
+        end
+        all(==(val), buf) || (corrupted[] = true)
+        lock(lck) do
+            delete!(active, id)
+        end
+    end
+    outer_restored = DeepMDMolly.current_workspace() === outer_ws &&
+                     outer_ws.next == next_before &&
+                     all(==(-1.0), outer_buf)
+    single_ws_id = Ref(UInt(0))
+    DeepMDMolly.foreach_chunk([1:1], dummy) do _
+        ws = DeepMDMolly.current_workspace()
+        ws isa DeepMDMolly.Workspace && (single_ws_id[] = objectid(ws))
+    end
+    single_ok = single_ws_id[] != 0 && single_ws_id[] != objectid(outer_ws) &&
+                DeepMDMolly.current_workspace() === outer_ws &&
+                outer_ws.next == next_before
+    ws_to_tasks = Dict{UInt, Set{UInt}}()
+    task_to_ws = Dict{UInt, Set{UInt}}()
+    if !missing_ws[]
+        for k in 1:nchunks
+            push!(get!(ws_to_tasks, ws_ids[k], Set{UInt}()), task_ids[k])
+            push!(get!(task_to_ws, task_ids[k], Set{UInt}()), ws_ids[k])
+        end
+    end
+    one_to_one = !missing_ws[] &&
+                 all(s -> length(s) == 1, values(ws_to_tasks)) &&
+                 all(s -> length(s) == 1, values(task_to_ws))
+    nworkers = length(task_to_ws)
+    println(join((Threads.nthreads(), all(==(1), counts), !missing_ws[], !overlap[],
+                  !corrupted[], !reused_outer[], outer_restored, single_ok, one_to_one,
+                  nworkers), " "))
+end
+"""
+
 @testset "multithreaded evaluation" begin
     cmd = `$(Base.julia_cmd()) --threads=4 --startup-file=no --project=$(Base.active_project()) -e $THREADED_CHECK`
     nthreads, worst = split(readchomp(cmd))
     @test parse(Int, nthreads) == 4
     @test parse(Float64, worst) < 1e-10
+end
+
+@testset "foreach_chunk workspace isolation" begin
+    cmd = `$(Base.julia_cmd()) --threads=4 --startup-file=no --project=$(Base.active_project()) -e $WORKSPACE_CHECK`
+    fields = split(readchomp(cmd))
+    @test parse(Int, fields[1]) == 4
+    @test parse(Bool, fields[2])
+    @test parse(Bool, fields[3])
+    @test parse(Bool, fields[4])
+    @test parse(Bool, fields[5])
+    @test parse(Bool, fields[6])
+    @test parse(Bool, fields[7])
+    @test parse(Bool, fields[8])
+    @test parse(Bool, fields[9])
+    @test 2 <= parse(Int, fields[10]) <= 4
 end

@@ -30,8 +30,9 @@ function read_system(root)
 end
 
 """Indexed fixed-composition DeePMD NPY systems with a bounded set cache.
-Pass `type_map` in model order to remap species across systems. If a system has
-no type_map.raw, this argument explicitly declares the order of its local IDs.
+Pass `type_map` in model order to remap species across systems. If any system has
+no `type_map.raw`, `type_map` must be supplied explicitly to declare the order of
+its local IDs.
 """
 mutable struct DeepMDDataset <: AbstractVector{TrainingFrame}
     systems::Vector{DataSystem}
@@ -47,17 +48,29 @@ function DeepMDDataset(paths; type_map=nothing, cache_sets::Integer=1)
     cache_sets > 0 || throw(ArgumentError("cache_sets must be positive"))
     roots = paths isa AbstractString ? [paths] : collect(paths)
     isempty(roots) && throw(ArgumentError("no system paths"))
-    names = type_map === nothing ? String[] : String.(type_map)
     systems = [read_system(abspath(root)) for root in roots]
+    names = if type_map !== nothing
+        ns = String.(type_map)
+        isempty(ns) && throw(ArgumentError("type_map must not be empty"))
+        length(unique(ns)) == length(ns) || throw(ArgumentError("duplicate type names"))
+        ns
+    else
+        ns = String[]
+        for system in systems
+            local_names = system.local_names
+            local_names === nothing && throw(ArgumentError("supply type_map when type_map.raw is absent"))
+            isempty(local_names) && throw(ArgumentError("empty type_map.raw in $(system.root)"))
+            length(unique(local_names)) == length(local_names) || throw(ArgumentError("duplicate local types"))
+            for s in local_names
+                s in ns || push!(ns, s)
+            end
+        end
+        ns
+    end
     parts, ends = DataSetPart[], Int[]
     for system in systems
-        local_names = system.local_names
-        if isempty(names)
-            local_names === nothing && throw(ArgumentError("supply type_map when type_map.raw is absent"))
-            names = String.(local_names)
-        end
-        length(unique(names)) == length(names) || throw(ArgumentError("duplicate type names"))
-        local_names === nothing && (local_names = names)
+        local_names = system.local_names === nothing ? names : system.local_names
+        isempty(local_names) && throw(ArgumentError("empty type_map.raw in $(system.root)"))
         length(unique(local_names)) == length(local_names) || throw(ArgumentError("duplicate local types"))
         mapping = [findfirst(==(s), names) for s in local_names]
         any(isnothing, mapping) && throw(ArgumentError("system contains a species outside type_map"))
@@ -87,7 +100,7 @@ function check_data(run, data::DeepMDDataset)
         throw(ArgumentError("dataset type_map must match model order"))
 end
 
-function refresh_training_data!(data::DeepMDDataset)
+function refresh!(data::DeepMDDataset)
     for system in data.systems
         current = read_system(system.root)
         (current.local_names, current.ids, current.periodic, current.sets) ==
@@ -96,14 +109,17 @@ function refresh_training_data!(data::DeepMDDataset)
     end
     empty!(data.cache)
     empty!(data.lru)
-    return nothing
+    return data
 end
 
 # A view, as for a training/validation split, is checked and refreshed as its dataset.
 # Frames copied out of a dataset (`data[1:10]`) are plain frames without a type map.
 const DatasetView = SubArray{TrainingFrame, 1, DeepMDDataset}
 check_data(run, data::DatasetView) = check_data(run, parent(data))
-refresh_training_data!(data::DatasetView) = refresh_training_data!(parent(data))
+function refresh!(data::DatasetView)
+    refresh!(parent(data))
+    return data
+end
 
 function read_part(part)
     arrays = Dict{Symbol, Any}()

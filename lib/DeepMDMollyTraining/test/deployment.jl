@@ -181,3 +181,95 @@
         @test_throws ArgumentError resume(checkpoint)
     end
 end
+
+@testset "multi-system species mapping" begin
+    x = [0.0 2.1 0.3 2.5; 0.0 0.2 2.4 2.8; 0.0 0.4 0.3 0.1]
+    function write_system(root, ids; type_map=nothing, energy=-1.0)
+        mkpath(joinpath(root, "set.000"))
+        type_map === nothing || write(joinpath(root, "type_map.raw"), type_map)
+        write(joinpath(root, "type.raw"), ids)
+        write(joinpath(root, "nopbc"), "")
+        NPZ.npzwrite(joinpath(root, "set.000", "coord.npy"), reshape(vec(x), 1, :))
+        NPZ.npzwrite(joinpath(root, "set.000", "energy.npy"), [energy])
+        return root
+    end
+    mktempdir() do dir
+        mapped = write_system(joinpath(dir, "mapped"), "1 0 1 0"; type_map="Kr\nAr\n")
+        unmapped = write_system(joinpath(dir, "unmapped"), "0 1 0 1")
+        pure_ar = write_system(joinpath(dir, "pure_ar"), "0 0 0 0"; type_map="Ar\n")
+        empty_map = write_system(joinpath(dir, "empty_map"), "0 0 0 0"; type_map="")
+
+        # Any system missing type_map.raw requires an explicit type_map, regardless of order.
+        @test_throws "type_map" DeepMDDataset(unmapped)
+        @test_throws "type_map" DeepMDDataset([mapped, unmapped])
+        @test_throws "type_map" DeepMDDataset([unmapped, mapped])
+        @test_throws "empty" DeepMDDataset(mapped; type_map=String[])
+        @test_throws "empty" DeepMDDataset(empty_map)
+        @test_throws "empty" DeepMDDataset(empty_map; type_map=["Ar", "Kr"])
+
+        # With explicit type_map, mapped systems remap by name and unmapped ones use type_map order.
+        ab = DeepMDDataset([mapped, unmapped]; type_map=["Ar", "Kr"])
+        ba = DeepMDDataset([unmapped, mapped]; type_map=["Ar", "Kr"])
+        @test ab.type_map == ["Ar", "Kr"]
+        @test ab[1].types == [1, 2, 1, 2]
+        @test ab[2].types == [1, 2, 1, 2]
+        @test ba[1].types == [1, 2, 1, 2]
+        @test ba[2].types == [1, 2, 1, 2]
+
+        # Combining mapped systems with subset/superset species unions their species without failing by order.
+        sub_first = DeepMDDataset([pure_ar, mapped])
+        sup_first = DeepMDDataset([mapped, pure_ar])
+        @test sub_first.type_map == ["Ar", "Kr"]
+        @test sub_first[1].types == [1, 1, 1, 1]
+        @test sub_first[2].types == [1, 2, 1, 2]
+        @test sup_first.type_map == ["Kr", "Ar"]
+        @test sup_first[1].types == [2, 1, 2, 1]
+        @test sup_first[2].types == [2, 2, 2, 2]
+    end
+end
+
+@testset "dataset refresh and validation cache" begin
+    initial = warmstart(MODEL)
+    x = [0.0 2.1 0.3 2.5; 0.0 0.2 2.4 2.8; 0.0 0.4 0.3 0.1]
+    types = [1, 2, 1, 2]
+    pred = evaluate(x, nothing, types, DeepPotential(initial.model, initial.ps, initial.st))
+    mktempdir() do dir
+        train_dir = joinpath(dir, "train")
+        valid_dir = joinpath(dir, "valid")
+        for (root, e) in ((train_dir, pred.energy), (valid_dir, pred.energy))
+            mkpath(joinpath(root, "set.000"))
+            write(joinpath(root, "type_map.raw"), "Ar\nKr\n")
+            write(joinpath(root, "type.raw"), "0 1 0 1")
+            write(joinpath(root, "nopbc"), "")
+            NPZ.npzwrite(joinpath(root, "set.000", "coord.npy"), reshape(vec(x), 1, :))
+            NPZ.npzwrite(joinpath(root, "set.000", "energy.npy"), [e])
+        end
+        train = DeepMDDataset(train_dir)
+        valid = DeepMDDataset(valid_dir)
+        valid_view = view(valid, 1:1)
+        @test metrics(initial, valid).energy ≈ 0 atol=1e-12
+
+        # Overwriting labels on disk: default metrics reuses cache, refresh=true and refresh! reload.
+        NPZ.npzwrite(joinpath(valid_dir, "set.000", "energy.npy"), [pred.energy + 4.0])
+        @test metrics(initial, valid).energy ≈ 0 atol=1e-12
+        @test metrics(initial, valid; refresh=true).energy ≈ 1.0 atol=1e-12
+
+        NPZ.npzwrite(joinpath(valid_dir, "set.000", "energy.npy"), [pred.energy + 8.0])
+        @test metrics(initial, valid_view).energy ≈ 1.0 atol=1e-12
+        @test refresh!(valid_view) === valid_view
+        @test metrics(initial, valid_view).energy ≈ 2.0 atol=1e-12
+
+        # fit refreshes its validation dataset when computing final validation metrics.
+        NPZ.npzwrite(joinpath(valid_dir, "set.000", "energy.npy"), [pred.energy + 12.0])
+        @test metrics(initial, valid).energy ≈ 2.0 atol=1e-12
+        ran = fit(initial, train; steps=0, validation=valid, loss=EFLoss(energy=1, forces=0))
+        @test ran.history[end].validation.energy ≈ 3.0 atol=1e-12
+
+        # refresh! is a no-op on in-memory frames and catches metadata changes on disk.
+        inmem = [TrainingFrame(x, nothing, types; energy=pred.energy)]
+        @test refresh!(inmem) === inmem
+        write(joinpath(valid_dir, "type_map.raw"), "Kr\nAr\n")
+        @test_throws "metadata changed" refresh!(valid)
+        @test_throws "metadata changed" metrics(initial, valid; refresh=true)
+    end
+end

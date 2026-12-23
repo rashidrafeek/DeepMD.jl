@@ -270,6 +270,13 @@ as_frames(frame::TrainingFrame) = [frame]
 as_frames(frames) = frames
 check_data(run, data) = nothing
 
+"""Recheck on-disk metadata for a [`DeepMDDataset`](@ref) (or a `view` of one) and clear
+its set cache so subsequent reads reload frame arrays from disk. Throws if species,
+periodicity or set directories changed; reopen the dataset in that case. No-op for
+in-memory frame collections. Returns `data`.
+"""
+refresh!(data) = data
+
 """Return batch loss and gradient. Each term averages over its labeled frames.
 Pair weights use `ratio = lr / start_lr` in [0, 1] (default 1, the start weights).
 A batch whose labels all have zero weight at this ratio gives a zero loss and gradient.
@@ -294,9 +301,14 @@ function loss_and_gradient(run::TrainingRun, batch, loss::EFLoss=run.loss; ratio
     return value, gradient
 end
 
-"""Validation RMSE in eV/atom, eV/Å and eV/atom, plus labeled frame counts."""
-function metrics(run::TrainingRun, data)
+"""Validation RMSE in eV/atom, eV/Å and eV/atom, plus labeled frame counts.
+Uses cached sets of a [`DeepMDDataset`](@ref) by default (for fast repeated evaluation
+inside `fit` callbacks); pass `refresh=true` or call [`refresh!`](@ref) first to recheck
+on-disk metadata and reload frame arrays from disk.
+"""
+function metrics(run::TrainingRun, data; refresh::Bool=false)
     check_data(run, data)
+    refresh && refresh!(data)
     sums, counts = zeros(3), zeros(Int, 3)
     pot = DeepPotential(run.model, run.ps, run.st)
     for frame in data

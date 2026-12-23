@@ -67,12 +67,18 @@ deepmd-kit's mixed-type systems (`set.*/real_atom_types.npy`) are rejected.
 A `view(train, indices)` selects frames, for example a validation split, and
 keeps the dataset's checks; frames copied out with `train[indices]` do not.
 Supply the model's type map to remap each system's species names. When
-`type_map.raw` is absent, the supplied map declares the order of local IDs.
+`type_map.raw` is absent in any system, `type_map` must be supplied explicitly
+and declares the order of its local IDs.
 The dataset checks dimensions when loading a set and holds at most
 `cache_sets` sets. Each returned frame owns its arrays. Cached sets assume
 stable files while training. Each `fit` call rechecks species metadata,
 periodicity and set directories, clears the cache, and hashes the current
-frame contents and order. Reopen a dataset if its metadata changed.
+frame contents and order (and refreshes `validation` when evaluating it at the
+end of `fit`). Standalone `metrics`, `loss_and_gradient` and `initialize` reuse
+cached sets by default (avoiding repeated disk reads inside `fit` callbacks);
+call `refresh!(dataset)` or pass `metrics(run, valid; refresh=true)` to recheck
+metadata and reload sets after files change on disk. Reopen a dataset if its
+metadata changed.
 
 Exports preserve imported metadata and replace network weights, optional
 bias/time-step arrays, descriptor statistics and both output bias fields.

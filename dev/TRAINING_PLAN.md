@@ -108,12 +108,21 @@ scratch on the same Ar/Kr data and are scored by the same metrics on every
 validation RMSEs are 2.31e-4 vs 2.32e-4 eV/atom (energy), 3.48e-3 vs 3.59e-3
 eV/Å (force) and 8.97e-4 vs 9.48e-4 eV/atom (virial), Julia first. The learning
 curves agree within the spread between seeds, and the whole-trajectory holdout
-gives the same picture. On one CPU thread deepmd-kit is about 1.4 times faster
-per update (36 against 25 updates/s) and uses about 0.56 against 1.48 GiB, and
-Julia spends about 80 s compiling first. The dedicated training CI job runs the
-companion suite on Julia 1.10 and the latest release. The core package is
-unchanged by this step. The constant-rate baseline that preceded the schedules
-is kept in the same report.
+gives the same picture. At completion of Step 5, deepmd-kit was about 1.4 times
+faster per update on one CPU thread (36 against 25 updates/s) and used about
+0.56 against 1.48 GiB, with Julia spending about 80 s compiling first.
+Subsequent CPU optimizations—dual-number BLAS products, reusable workspaces,
+direct `model_pullback` / `model_parameter_pullback` chaining and collapsed
+padded neighbor slots—raised matched single-core Ar/Kr throughput on an idle
+Xeon from 19.7 to 51.4 updates/s (against deepmd-kit 3.0.1's 30.9 updates/s,
+with further laptop gains to ~104–105 updates/s after water-frame and padding
+optimizations), cut first-update compilation to ~29 s, and reduced per-call
+training allocations from 29.9 to 5.5 MiB; peak RSS (~1.33 vs 0.60 GiB) remains
+higher. The companion also exposes `activation` on `SeE2ASpec`, records
+`min_nbor_dist` for `compress`, accepts a per-step `callback` in `fit`, and
+provides `refresh!` for cached datasets. The dedicated training CI job runs the
+companion suite on Julia 1.10 and the latest release. The constant-rate
+baseline that preceded the schedules is kept in the same report.
 [Ar/Kr training benchmark](TRAINING_BENCHMARK.md)
 
 | Step | Deliverable and check before proceeding |

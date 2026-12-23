@@ -1,10 +1,8 @@
-refresh_training_data!(data) = nothing
-
 owned_rng(rng) = deepcopy(rng)
 owned_rng(rng::Random.TaskLocalRNG) = copy(rng)
 
 function scan_training_data(data, loss, floor)
-    refresh_training_data!(data)
+    refresh!(data)
     ctx = SHA.SHA2_256_CTX()
     active = loss_terms(loss, floor)
     found = Set{Symbol}()
@@ -46,6 +44,7 @@ function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
     batchsize > 0 || throw(ArgumentError("batchsize must be positive"))
     isempty(data) && throw(ArgumentError("empty training data"))
     check_data(initial, data)
+    validation === nothing || check_data(initial, validation)
     learning_rate === nothing || learning_rate isa Union{Real, ExponentialDecay} ||
         throw(ArgumentError("learning_rate must be a number or an ExponentialDecay"))
     learning_rate isa Real && !(isfinite(learning_rate) && learning_rate > 0) &&
@@ -107,6 +106,6 @@ function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
         push!(run.history, (; step=run.step, loss=value))
         callback === nothing || callback(run)
     end
-    validation === nothing || push!(run.history, (; step=run.step, validation=metrics(run, validation)))
+    validation === nothing || push!(run.history, (; step=run.step, validation=metrics(run, validation; refresh=true)))
     run
 end
