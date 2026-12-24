@@ -125,6 +125,17 @@ companion suite on Julia 1.10 and the latest release. The constant-rate
 baseline that preceded the schedules is kept in the same report.
 [Ar/Kr training benchmark](TRAINING_BENCHMARK.md)
 
+The 192-atom liquid water benchmark (`examples/water/se_e2_a`, 320 train / 80
+validation frames, 50,000 updates, seeds 1–2) is also complete: DeepMDMolly
+reaches `6.59e-4 ± 0.38e-4` eV/atom energy and `6.68e-2 ± 0.28e-2` eV/Å force
+RMSE against deepmd-kit 3.0.1's `6.47e-4 ± 0.25e-4` eV/atom and
+`6.83e-2 ± 0.02e-2` eV/Å (exported `.dp` models match deepmd-kit to `1e-15`).
+In a clean paired 1,500-update run on one Xeon E5-2640 v4 core at `bf88782`,
+DeepMDMolly runs at `0.3921 s/update` (`2.55 updates/s`, `24.0 s` first update,
+`2.18 GiB` peak RSS, `698 s` total wall time) against deepmd-kit 3.0.1's
+`0.4652 s/update` (`2.15 updates/s`, `1.03 GiB` peak RSS, `733 s` total wall time).
+[Water training benchmark](WATER_TRAINING_BENCHMARK.md)
+
 | Step | Deliverable and check before proceeding |
 |---|---|
 | 1. Establish gradient coverage | On `lj_binary.dp`, validate E-only, F-only, W-only and combined loss derivatives with central differences along multiple parameter directions in both embedding and fitting blocks. Use Float64, several perturbation sizes, a skew cell, shuffled atoms and absent types. Compare E/F/W with `evaluate`. If the mixed derivative fails, ship energy-only scope independently and isolate the failing primitive before committing to a force backend. |

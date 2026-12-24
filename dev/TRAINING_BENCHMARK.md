@@ -22,6 +22,10 @@ benchmark ([Water-sized frames](#water-sized-frames)), and evaluating the embedd
 networks once for all padded neighbor slots about 1.4 times faster after that
 ([Padded neighbor slots](#padded-neighbor-slots)).
 
+Benchmarks on the 192-atom liquid water dataset (50,000-update accuracy parity
+and a clean paired timing run against deepmd-kit 3.0.1) are published in
+[WATER_TRAINING_BENCHMARK.md](WATER_TRAINING_BENCHMARK.md).
+
 ## Matched deepmd-kit recipe
 
 Both implementations use the archived recipe: 6 Å cutoff, 1 Å smoothing onset,
@@ -281,7 +285,10 @@ On the second machine the gain was smaller. A 3,000-update run of `61c17d6`, on 
 beside the long water runs, took 0.551 and 0.545 s per update (updates 1,000–2,000 and
 2,000–3,000), against 0.660 s for the older code on the same socket at the same time and
 0.470–0.483 s for deepmd-kit 3.0.1 on the other socket: 1.20 times the older code, and
-still about 1.1–1.15 times slower than deepmd-kit.
+still about 1.1–1.15 times slower than deepmd-kit. After the padded-slot collapsing and
+pass 1/2 optimizations below, a clean paired 1,500-update run at `bf88782` on that same
+machine reached **0.3921 s/update** against deepmd-kit's **0.4652 s/update** (1.19× faster;
+see [WATER_TRAINING_BENCHMARK.md](WATER_TRAINING_BENCHMARK.md)).
 
 ### Padded neighbor slots
 

@@ -45,7 +45,10 @@ Supplying `Random.default_rng()` snapshots the task's state into an owned
 no saved sampler state and cannot resume exactly.
 
 The derivative method and independent finite-difference checks are described
-in [the gradient report](../../dev/TRAINING_GRADIENTS.md). The production
+in [the gradient report](../../dev/TRAINING_GRADIENTS.md). Accuracy and CPU
+performance comparisons against deepmd-kit are recorded in
+[the Ar/Kr benchmark](../../dev/TRAINING_BENCHMARK.md) and
+[the water benchmark](../../dev/WATER_TRAINING_BENCHMARK.md). The production
 implementation restores zero arrays for unused parameter subtrees and rejects
 nonfinite gradients before an optimizer update.
 
