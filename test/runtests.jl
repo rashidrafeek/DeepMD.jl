@@ -1,4 +1,4 @@
-using DeepMDMolly
+using DeepMD
 using ADTypes: AutoEnzyme, AutoZygote
 using Zygote   # loads the package's Zygote extension
 using Random
@@ -6,7 +6,7 @@ using Test
 
 include("helpers.jl")
 
-@testset "DeepMDMolly" begin
+@testset "DeepMD" begin
     include("fixtures.jl")
     include("neighbors.jl")
     include("physics.jl")

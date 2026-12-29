@@ -1,14 +1,14 @@
 # Public API
 
 ```@meta
-CurrentModule = DeepMDMolly
+CurrentModule = DeepMD
 ```
 
-These are the names DeepMDMolly exports, and the methods it adds to the AtomsCalculators
+These are the names DeepMD exports, and the methods it adds to the AtomsCalculators
 and Molly interfaces.
 
 ```@docs
-DeepMDMolly
+DeepMD
 ```
 
 ## Loading models
@@ -30,7 +30,7 @@ with the same keywords and results.
 ## Public names
 
 These are public but not exported, as their names are common in other packages: call
-them as `DeepMDMolly.type_map(pot)` and so on.
+them as `DeepMD.type_map(pot)` and so on.
 
 ```@docs
 type_map
@@ -73,7 +73,7 @@ in nm and kJ/mol, as elsewhere in Molly. `AtomsCalculators.potential_energy(sys,
 reuses, within a Molly step, the energy computed with that step's forces.
 
 ```@autodocs
-Modules = [Base.get_extension(DeepMDMolly, :DeepMDMollyMollyExt)]
+Modules = [Base.get_extension(DeepMD, :DeepMDMollyExt)]
 ```
 
 ## Reading and writing model files

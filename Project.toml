@@ -1,4 +1,4 @@
-name = "DeepMDMolly"
+name = "DeepMD"
 uuid = "76a78173-aff9-4019-bba4-38796a3ff398"
 version = "0.1.0"
 authors = ["Rashid Rafeek <rashidrafeek@gmail.com> and contributors"]
@@ -26,8 +26,8 @@ Molly = "aa0f7f06-fcc0-5ec4-a7f3-a573f33f9c4c"
 Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 
 [extensions]
-DeepMDMollyMollyExt = "Molly"
-DeepMDMollyZygoteExt = "Zygote"
+DeepMDMollyExt = "Molly"
+DeepMDZygoteExt = "Zygote"
 
 [compat]
 ADTypes = "1"

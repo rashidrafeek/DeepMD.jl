@@ -1,8 +1,8 @@
 # Score deepmd-kit checkpoints converted by training_lj_deepmd.py with the same
-# validation metrics as training_lj.jl. Run under lib/DeepMDMollyTraining's project.
+# validation metrics as training_lj.jl. Run under lib/DeepMDTraining's project.
 # Args: split root (containing valid/), run directory (containing checkpoints/).
 # Writes RUN_DIR/metrics.csv.
-using DeepMDMolly, DeepMDMollyTraining
+using DeepMD, DeepMDTraining
 
 length(ARGS) == 2 || error("usage: training_lj_score.jl SPLIT_ROOT RUN_DIR")
 split_root, run_dir = ARGS

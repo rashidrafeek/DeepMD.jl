@@ -9,7 +9,7 @@ const THREADED_CONFIGS = Dict(name => EXTENDED || name ∉ MESSAGE_PASSING_MODEL
                                       ["large_cubic", "dense_overflow"] for name in THREADED_MODELS)
 
 const THREADED_CHECK = """
-using DeepMDMolly, HDF5
+using DeepMD, HDF5
 fixtures = $(repr(FIXTURES))
 worst = 0.0
 h5open(joinpath(fixtures, "references.h5")) do f
@@ -29,7 +29,7 @@ println(Threads.nthreads(), " ", worst)
 """
 
 const WORKSPACE_CHECK = """
-using DeepMDMolly
+using DeepMD
 nchunks = 32
 chunks = [k:k for k in 1:nchunks]
 counts = zeros(Int, nchunks)
@@ -42,18 +42,18 @@ overlap = Threads.Atomic{Bool}(false)
 corrupted = Threads.Atomic{Bool}(false)
 missing_ws = Threads.Atomic{Bool}(false)
 reused_outer = Threads.Atomic{Bool}(false)
-outer_ws = DeepMDMolly.Workspace()
+outer_ws = DeepMD.Workspace()
 dummy = zeros(Float64, 1)
 
-DeepMDMolly.with_workspace(outer_ws) do
-    outer_buf = DeepMDMolly.buffer(Float64, 8)
+DeepMD.with_workspace(outer_ws) do
+    outer_buf = DeepMD.buffer(Float64, 8)
     fill!(outer_buf, -1.0)
     next_before = outer_ws.next
     t0 = time()
-    DeepMDMolly.foreach_chunk(chunks, dummy) do atoms
+    DeepMD.foreach_chunk(chunks, dummy) do atoms
         k = first(atoms)
-        ws = DeepMDMolly.current_workspace()
-        if !(ws isa DeepMDMolly.Workspace)
+        ws = DeepMD.current_workspace()
+        if !(ws isa DeepMD.Workspace)
             missing_ws[] = true
             return
         end
@@ -66,7 +66,7 @@ DeepMDMolly.with_workspace(outer_ws) do
             ws_ids[k] = id
             task_ids[k] = objectid(current_task())
         end
-        buf = DeepMDMolly.buffer(Float64, 64)
+        buf = DeepMD.buffer(Float64, 64)
         val = Float64(k)
         fill!(buf, val)
         # Hold the first four workers together so any shared workspace overlaps deterministically.
@@ -82,16 +82,16 @@ DeepMDMolly.with_workspace(outer_ws) do
             delete!(active, id)
         end
     end
-    outer_restored = DeepMDMolly.current_workspace() === outer_ws &&
+    outer_restored = DeepMD.current_workspace() === outer_ws &&
                      outer_ws.next == next_before &&
                      all(==(-1.0), outer_buf)
     single_ws_id = Ref(UInt(0))
-    DeepMDMolly.foreach_chunk([1:1], dummy) do _
-        ws = DeepMDMolly.current_workspace()
-        ws isa DeepMDMolly.Workspace && (single_ws_id[] = objectid(ws))
+    DeepMD.foreach_chunk([1:1], dummy) do _
+        ws = DeepMD.current_workspace()
+        ws isa DeepMD.Workspace && (single_ws_id[] = objectid(ws))
     end
     single_ok = single_ws_id[] != 0 && single_ws_id[] != objectid(outer_ws) &&
-                DeepMDMolly.current_workspace() === outer_ws &&
+                DeepMD.current_workspace() === outer_ws &&
                 outer_ws.next == next_before
     ws_to_tasks = Dict{UInt, Set{UInt}}()
     task_to_ws = Dict{UInt, Set{UInt}}()
@@ -110,6 +110,19 @@ DeepMDMolly.with_workspace(outer_ws) do
                   nworkers), " "))
 end
 """
+
+@testset "chunked_energies has no boxed captures" begin
+    contains_box(x::Core.Box) = true
+    contains_box(x::GlobalRef) = x.mod === Core && x.name === :Box
+    contains_box(x) = x === Core.Box
+    contains_box(ex::Expr) = any(contains_box, ex.args)
+    contains_box(ci::Core.CodeInfo) = any(contains_box, ci.code)
+    # In Julia, any local shared between chunked_energies and the foreach_chunk closure
+    # shows up as Core.Box in the lowered code of chunked_energies.
+    lowered = code_lowered(DeepMD.chunked_energies)
+    @test !isempty(lowered)
+    @test all(ci -> !contains_box(ci), lowered)
+end
 
 @testset "multithreaded evaluation" begin
     cmd = `$(Base.julia_cmd()) --threads=4 --startup-file=no --project=$(Base.active_project()) -e $THREADED_CHECK`

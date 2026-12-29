@@ -1,6 +1,6 @@
 # Neighbor search against brute force, and what is reused between calls.
 
-using DeepMDMolly: find_candidates, Candidates, AtomOrder, NeighborSpec, pad_neighbors
+using DeepMD: find_candidates, Candidates, AtomOrder, NeighborSpec, pad_neighbors
 
 # All (i, j, image) with |x_j + C image - x_i| <= rc, searching images up to nmax.
 function brute_force_pairs(x, cell, rc; nmax=5)
@@ -116,28 +116,28 @@ end
     fresh = DeepPotential(model_path("se_e2_a"); skin=0.0)
     rng = Xoshiro(2)
     evaluate(x, cell, types, pot)
-    @test DeepMDMolly.neighbor_rebuilds(pot) == 1
+    @test DeepMD.neighbor_rebuilds(pot) == 1
     # Small moves reuse the candidates and give the same result as a fresh search.
     x2 = x .+ 0.2 .* (rand(rng, 3, size(x, 2)) .- 0.5)
     r, r_fresh = evaluate(x2, cell, types, pot), evaluate(x2, cell, types, fresh)
-    @test DeepMDMolly.neighbor_rebuilds(pot) == 1
+    @test DeepMD.neighbor_rebuilds(pot) == 1
     @test r.energy ≈ r_fresh.energy rtol = 1e-12
     @test r.forces ≈ r_fresh.forces rtol = 1e-10
     # Wrapping atoms back into the cell is not a move.
     x3 = x2 .+ cell * rand(rng, -1:1, 3, size(x, 2))
     r3 = evaluate(x3, cell, types, pot)
-    @test DeepMDMolly.neighbor_rebuilds(pot) == 1
+    @test DeepMD.neighbor_rebuilds(pot) == 1
     @test r3.energy ≈ r.energy rtol = 1e-12
     @test r3.forces ≈ r.forces rtol = 1e-10
     # A move beyond skin / 2 or a new cell triggers a rebuild.
     x4 = copy(x2)
     x4[:, 1] .+= [0.6, 0, 0]
     evaluate(x4, cell, types, pot)
-    @test DeepMDMolly.neighbor_rebuilds(pot) == 2
+    @test DeepMD.neighbor_rebuilds(pot) == 2
     evaluate(1.01 .* x4, 1.01 .* cell, types, pot)
-    @test DeepMDMolly.neighbor_rebuilds(pot) == 3
+    @test DeepMD.neighbor_rebuilds(pot) == 3
     evaluate(x4, nothing, types, pot)
-    @test DeepMDMolly.neighbor_rebuilds(pot) == 4
+    @test DeepMD.neighbor_rebuilds(pot) == 4
 end
 
 # Changes to a potential's parameters or state take effect on the next call.
@@ -156,6 +156,6 @@ end
         @test cand.offsets == [1, 2, 3, 3]
         @test cand.neighbor == [2, 1]
     end
-    s = DeepMDMolly.grid_shape(DeepMDMolly.SVector(1e308, 1.0, 1.0), 0.5, 2)
+    s = DeepMD.grid_shape(DeepMD.SVector(1e308, 1.0, 1.0), 0.5, 2)
     @test all(>=(1), s) && prod(s) <= 8 * 2 + 64
 end

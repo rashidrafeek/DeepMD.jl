@@ -156,18 +156,20 @@ function chunked_energies(m::AbstractEnergyModel, D::AbstractArray{T, 3}, ctx, p
     if message_passing(m)
         # The forward pass of the derivative splits the work on threads.
         gradient || return model_energies(m, D, ctx, ps, st), nothing
-        e, back = model_pullback(m, D, ctx, ps, st)
-        return e, back(ones_like(size(D, 3)))
+        e_mp, back_mp = model_pullback(m, D, ctx, ps, st)
+        return e_mp, back_mp(ones_like(size(D, 3)))
     end
     e = similar(D, T, size(D, 3))
     G = gradient ? similar(D) : nothing
     # Devices take much larger chunks, which they evaluate in parallel.
     chunks = on_device(D) ? atom_chunks(m, ctx; target_bytes=2^28, max_atoms=size(D, 3)) : atom_chunks(m, ctx)
+    # Keep names inside the closure distinct from outer locals so Julia doesn't box and
+    # share them across worker tasks.
     foreach_chunk(chunks, D) do atoms
         Dc, cctx = D[:, :, atoms], sub_context(ctx; atoms)
         if gradient
-            ec, back = model_pullback(m, Dc, cctx, ps, st)
-            G[:, :, atoms] .= back(ones_like(length(atoms)))
+            ec, back_chunk = model_pullback(m, Dc, cctx, ps, st)
+            G[:, :, atoms] .= back_chunk(ones_like(length(atoms)))
         else
             ec = atomic_energies(m, Dc, cctx, ps, st)
         end

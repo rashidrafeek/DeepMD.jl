@@ -1,6 +1,6 @@
 """deepmd-kit's learning rate and energy loss for fixed predictions and labels.
 
-Called by schedules.jl when DEEPMDMOLLY_TRAINING_PYTHON names a Python
+Called by schedules.jl when DEEPMD_TRAINING_PYTHON names a Python
 environment with deepmd-kit, PyTorch and NumPy. The "model" returns the
 supplied predictions, so only the schedule and the loss reduction are tested.
 """

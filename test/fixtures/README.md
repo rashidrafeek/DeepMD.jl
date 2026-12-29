@@ -91,7 +91,7 @@ energies and per-atom energies; the tests check their forces against Zygote and 
 differences. It also gets the width of the compressed angle inputs wrong unless `a_dim`
 is a multiple of twice `a_compress_rate` (hence `a_dim = 8` in `dpa3_variant`). For
 `dpa2_rough` on `dense_overflow`, the NumPy backend's energy differs from the PyTorch
-backend's by 3.5e-4 eV; DeepMDMolly agrees with the PyTorch backend.
+backend's by 3.5e-4 eV; DeepMD agrees with the PyTorch backend.
 
 The descriptor statistics (`davg`, `dstd`) and output biases (`bias_atom_e`,
 `out_bias`) are random and nonzero so they affect the results. They keep the

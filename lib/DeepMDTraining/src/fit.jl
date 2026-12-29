@@ -85,7 +85,7 @@ function fit(initial::TrainingRun, data; steps::Integer, validation=nothing,
         batch = [data[i] for i in run.permutation[run.cursor:last]]
         ratio = 1.0
         if run.learning_rate !== nothing
-            rate = DeepMDMollyTraining.learning_rate(run.learning_rate, run.step)
+            rate = DeepMDTraining.learning_rate(run.learning_rate, run.step)
             Optimisers.adjust!(run.optimizer_state, rate)
             ratio = rate / start_rate(run.learning_rate)
         end

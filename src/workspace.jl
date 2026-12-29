@@ -1,10 +1,10 @@
 # Arrays that the hand-written derivatives reuse from one evaluation to the next.
 
 """
-    DeepMDMolly.Workspace()
+    DeepMD.Workspace()
 
 Temporary arrays of the hand-written derivatives (CPU only), kept between evaluations that
-run under [`DeepMDMolly.with_workspace`](@ref). An evaluation's `k`th request reuses the
+run under [`DeepMD.with_workspace`](@ref). An evaluation's `k`th request reuses the
 memory of the previous evaluation's `k`th request when its element type matches and it is
 large enough (on Julia 1.10, when the size matches), so repeated evaluations of similar
 structures allocate almost nothing. Without an active
@@ -20,10 +20,10 @@ mutable struct Workspace
 end
 Workspace() = Workspace(Any[], 1)
 
-const WORKSPACE_KEY = :DeepMDMolly_workspace
+const WORKSPACE_KEY = :DeepMD_workspace
 
 """
-    DeepMDMolly.with_workspace(f, workspace)
+    DeepMD.with_workspace(f, workspace)
 
 Call `f()` with `workspace` serving the temporary arrays of the hand-written derivatives
 in the current task. Starts a new evaluation: arrays handed out before are reused, so

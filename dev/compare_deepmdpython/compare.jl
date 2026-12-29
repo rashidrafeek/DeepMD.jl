@@ -1,12 +1,12 @@
-# DeepMDMolly (native Julia) against DeepMD.jl (deepmd-kit through Python) along a Molly
+# DeepMD (native Julia) against DeepMDPython.jl (deepmd-kit through Python) along a Molly
 # trajectory of the trained Lennard-Jones fixture model.
 #
-# The trajectory is run with DeepMDMolly; every logged frame is then evaluated by both
-# packages, DeepMD.jl with `model.pth`, a PyTorch version of
+# The trajectory is run with DeepMD; every logged frame is then evaluated by both
+# packages, DeepMDPython.jl with `model.pth`, a PyTorch version of
 # `test/fixtures/models/lj_binary.dp`. See README.md for the setup.
 
-using DeepMDMolly
-import DeepMD
+using DeepMD
+import DeepMDPython
 using Molly
 using AtomsBase
 import AtomsCalculators
@@ -37,8 +37,8 @@ function atomsbase_system(sys, coords)
 end
 
 function main(pth)
-    native = DeepMDMolly.DeepPotential(joinpath(FIXTURES, "models", "lj_binary.dp"))
-    python = DeepMD.DeepPotential(pth)
+    native = DeepMD.DeepPotential(joinpath(FIXTURES, "models", "lj_binary.dp"))
+    python = DeepMDPython.DeepPotential(pth)
     sys = lj_system(native)
     simulate!(sys, Langevin(; dt=0.002u"ps", temperature=120u"K", friction=1.0u"ps^-1"), 2000)
     frames = values(sys.loggers.coords)
@@ -49,7 +49,7 @@ function main(pth)
         b = AtomsCalculators.energy_forces_virial(ab, python)
         de = abs(ustrip(u"eV", a.energy - b.energy))
         df = maximum(maximum(abs, ustrip.(u"eV/Å", fa - fb)) for (fa, fb) in zip(a.forces, b.forces))
-        # DeepMD.jl returns deepmd-kit's f ⊗ r virial; DeepMDMolly returns r ⊗ f.
+        # DeepMDPython.jl returns deepmd-kit's f ⊗ r virial; DeepMD returns r ⊗ f.
         dv = maximum(abs, ustrip.(u"eV", a.virial - transpose(b.virial)))
         worst = (energy=max(worst.energy, de), forces=max(worst.forces, df), virial=max(worst.virial, dv))
         k % 10 == 1 && @printf("frame %3d: E = %.6f eV, |ΔE| = %.1e eV, max |ΔF| = %.1e eV/Å, max |ΔW| = %.1e eV\n",

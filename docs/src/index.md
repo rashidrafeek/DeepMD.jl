@@ -1,6 +1,6 @@
-# DeepMDMolly.jl
+# DeepMD.jl
 
-DeepMDMolly runs [DeePMD](https://github.com/deepmodeling/deepmd-kit) machine-learning
+DeepMD runs [DeePMD](https://github.com/deepmodeling/deepmd-kit) machine-learning
 interatomic potentials in pure Julia. Give it a model trained with deepmd-kit, and it
 computes energies, forces and virials of atomic structures, or drives molecular dynamics
 simulations in [Molly.jl](https://github.com/JuliaMolSim/Molly.jl). Python, PyTorch and
@@ -23,9 +23,9 @@ models, DPA-2 and DPA-3, the atoms also exchange information with their neighbor
 several layers, so an atom's energy depends on atoms further away too.
 
 [deepmd-kit](https://github.com/deepmodeling/deepmd-kit) trains these models, and
-DeepMDMolly focuses on evaluating them from Julia. For training dense `se_e2_a` models
+DeepMD focuses on evaluating them from Julia. For training dense `se_e2_a` models
 directly on the CPU (fine-tuning or from scratch), see the companion
-[DeepMDMollyTraining](https://github.com/rashidrafeek/DeepMDMolly.jl/tree/main/lib/DeepMDMollyTraining)
+[DeepMDTraining](https://github.com/rashidrafeek/DeepMD.jl/tree/main/lib/DeepMDTraining)
 package.
 
 ## Features
@@ -53,7 +53,7 @@ package.
 ## A first example
 
 ```julia
-using DeepMDMolly, AtomsBase, AtomsCalculators, Unitful
+using DeepMD, AtomsBase, AtomsCalculators, Unitful
 
 pot = DeepPotential("water.dp")   # a model trained on water, type map ["O", "H"]
 
@@ -73,7 +73,7 @@ comes with the package, so you can run every line yourself.
 
 ## Where to go next
 
-- [Installation](@ref): install Julia and DeepMDMolly, and get a model.
+- [Installation](@ref): install Julia and DeepMD, and get a model.
 - [Getting started](@ref): evaluate a model on a structure.
 - [Molecular dynamics with Molly](@ref): run a simulation.
 - [Model files](@ref): which models are supported and how to convert them.
@@ -85,12 +85,12 @@ comes with the package, so you can run every line yourself.
 
 - [deepmd-kit](https://github.com/deepmodeling/deepmd-kit): trains the models, and runs
   them in LAMMPS, ASE and other codes.
-- [DeepMD.jl](https://github.com/rashidrafeek/DeepMD.jl): calls deepmd-kit's Python
-  interface from Julia, for models or features DeepMDMolly does not support.
+- [DeepMDPython.jl](https://github.com/rashidrafeek/DeepMDPython.jl): calls deepmd-kit's Python
+  interface from Julia, for models or features DeepMD does not support.
 - [Molly.jl](https://github.com/JuliaMolSim/Molly.jl): molecular simulation in Julia.
 - [AtomsBase.jl](https://github.com/JuliaMolSim/AtomsBase.jl) and
   [AtomsCalculators.jl](https://github.com/JuliaMolSim/AtomsCalculators.jl): the common
   interfaces for atomic structures and calculators in Julia.
 
-If you use DeepMDMolly in published work, please cite deepmd-kit and the papers of the
+If you use DeepMD in published work, please cite deepmd-kit and the papers of the
 model you use; see [Citing](@ref).

@@ -17,9 +17,9 @@ deepmd-kit's units (Å and eV), and can return per-atom energies and virials.
 Three atoms, without a periodic cell:
 
 ```@example arrays
-using DeepMDMolly
+using DeepMD
 
-pot = DeepPotential(pkgdir(DeepMDMolly, "test", "fixtures", "models", "lj_binary.dp"))
+pot = DeepPotential(pkgdir(DeepMD, "test", "fixtures", "models", "lj_binary.dp"))
 
 coords = [0.0  3.8  1.9
           0.0  0.0  3.3
@@ -180,7 +180,7 @@ Inside a [`DeepPotential`](@ref) is a model in the form of a
 values. [`load_model`](@ref) returns the three:
 
 ```@example arrays
-model, ps, st = load_model(pkgdir(DeepMDMolly, "test", "fixtures", "models", "lj_binary.dp"))
+model, ps, st = load_model(pkgdir(DeepMD, "test", "fixtures", "models", "lj_binary.dp"))
 keys(ps), keys(st)
 ```
 

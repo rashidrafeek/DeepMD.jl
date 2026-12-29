@@ -1,5 +1,5 @@
 # A small se_e2_a-like energy model written over padded pair displacement vectors,
-# the formulation planned for DeepMDMolly. It has no atom types; the spike only
+# the formulation planned for DeepMD. It has no atom types; the spike only
 # needs the same kinds of array operations as the real descriptor.
 
 using Lux, NNlib, Random, LinearAlgebra

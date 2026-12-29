@@ -10,19 +10,19 @@ It assumes Molly is installed (`Pkg.add("Molly")`); see [Installation](@ref).
 
 ## Load the packages and the model
 
-DeepMDMolly's Molly support is loaded when both packages are. Molly also makes the
+DeepMD's Molly support is loaded when both packages are. Molly also makes the
 `u"..."` unit syntax (from Unitful) and the `SVector` static vectors (from StaticArrays)
 available.
 
 ```@example md
 using Molly
-using DeepMDMolly
+using DeepMD
 
-pot = DeepPotential(pkgdir(DeepMDMolly, "test", "fixtures", "models", "lj_binary.dp"))
+pot = DeepPotential(pkgdir(DeepMD, "test", "fixtures", "models", "lj_binary.dp"))
 ```
 
 As in [Getting started](@ref), this is a small model trained on liquid argon and krypton
-that comes with DeepMDMolly's tests.
+that comes with DeepMD's tests.
 
 !!! note "Name clashes with AtomsBase"
     Molly and AtomsBase both export a type called `Atom`. If you load both with `using`,
@@ -30,7 +30,7 @@ that comes with DeepMDMolly's tests.
 
 ## Build the system
 
-Molly works in nanometers, kJ/mol and g/mol by default. DeepMDMolly converts positions
+Molly works in nanometers, kJ/mol and g/mol by default. DeepMD converts positions
 to Å and the model's energies and forces from eV to the system's units, so you can use
 any units Molly supports.
 
@@ -47,7 +47,7 @@ elements = [iseven(sum(g)) ? "Ar" : "Kr" for g in grid]
 nothing # hide
 ```
 
-Each atom needs a mass, and DeepMDMolly needs each atom's element, which Molly keeps in
+Each atom needs a mass, and DeepMD needs each atom's element, which Molly keeps in
 `AtomData`. The elements must be in the model's type map. We also give each atom a
 random velocity drawn for a temperature of 100 K:
 
@@ -77,7 +77,7 @@ sys = System(;
 )
 ```
 
-Molly doesn't need a neighbor finder for the potential: DeepMDMolly finds the neighbors
+Molly doesn't need a neighbor finder for the potential: DeepMD finds the neighbors
 itself, including all periodic images within the cutoff.
 
 Molly's functions now give the energy and forces in the system's units:
@@ -117,7 +117,7 @@ sum(T[51:end]) / length(T[51:end])
 ```
 
 The temperature fluctuates around 100 K; the fluctuations are large because the system
-is small. The pressure, from the virial that DeepMDMolly provides:
+is small. The pressure, from the virial that DeepMD provides:
 
 ```@example md
 P = values(sys.loggers.pressure)
@@ -150,7 +150,7 @@ kinetic_energy(nve)
 ## Constant pressure
 
 A barostat lets the box change size to keep the pressure at a target (the NPT ensemble).
-Barostats need the virial, which DeepMDMolly computes along with the forces. Here we use
+Barostats need the virial, which DeepMD computes along with the forces. Here we use
 the stochastic cell rescaling barostat, `CRescaleBarostat`, inside the Langevin
 integrator.
 
@@ -191,13 +191,13 @@ simulate!(sys, thermostat, 10_000; rng)
 
 ## Tips
 
-- Start Julia with several threads (for example `julia -t 6`); DeepMDMolly evaluates the
+- Start Julia with several threads (for example `julia -t 6`); DeepMD evaluates the
   model in parallel. See [Performance](@ref).
 - The potential reuses its list of candidate neighbors until an atom has moved more than
   half of the *skin*, 1 Å by default, or the box has changed. Set it with
   `DeepPotential(path; skin=...)`, in Å.
 - Within a step, Molly may ask for the energy after computing the forces, for loggers
-  and barostats. DeepMDMolly then reuses the energy it computed with the forces, so
+  and barostats. DeepMD then reuses the energy it computed with the forces, so
   logging the energy every step costs little.
 - Models with frame or atomic parameters, or a total charge and spin, take them when the
   potential is created: `DeepPotential(path; fparam=[...], aparam=..., charge_spin=(0, 1))`.

@@ -21,12 +21,12 @@ function training_loss(prediction, labels, weights)
 end
 
 function training_loss_gradient(model, ps, st, frame, labels, weights)
-    nb, order, ctx = DeepMDMolly.prepare(
+    nb, order, ctx = DeepMD.prepare(
         DeepPotential(model, ps, st), frame.x, frame.cell, frame.types)
     energy, back = Zygote.pullback(
-        D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), nb.D)
+        D -> DeepMD.total_energy(D, model, ps, st, ctx), nb.D)
     G = only(back(one(energy)))
-    fv = DeepMDMolly.forces_virial(G, nb, order)
+    fv = DeepMD.forces_virial(G, nb, order)
     prediction = (; energy, fv...)
     n = length(frame.types)
     c = 2weights.energy * (energy - labels.energy) / n^2
@@ -42,7 +42,7 @@ function training_loss_gradient(model, ps, st, frame, labels, weights)
     end
     Ddual = ForwardDiff.Dual{TrainingGradientTag}.(nb.D, u)
     raw = only(Zygote.gradient(
-        p -> DeepMDMolly.total_energy(Ddual, model, p, st, ctx), ps))
+        p -> DeepMD.total_energy(Ddual, model, p, st, ctx), ps))
     return training_loss(prediction, labels, weights), training_gradient(ps, raw, c), prediction
 end
 
@@ -144,21 +144,21 @@ restored_vector(ps, g) = reduce(vcat, restored(ps, g))
     rng = Xoshiro(11)
     @testset "$config" for config in ("triclinic", "single_type")
         frame = fixture_config(config)
-        nb, order, ctx = DeepMDMolly.prepare(DeepPotential(model, ps, st), frame.x, frame.cell, frame.types)
+        nb, order, ctx = DeepMD.prepare(DeepPotential(model, ps, st), frame.x, frame.cell, frame.types)
         u = randn(rng, size(nb.D)) .* reshape(nb.mask, 1, size(nb.mask)...)
         for D in (nb.D, ForwardDiff.Dual{TrainingGradientTag}.(nb.D, u))
-            e, back = DeepMDMolly.model_parameter_pullback(model, D, ctx, ps, st)
-            energy, zygote_back = Zygote.pullback(p -> DeepMDMolly.total_energy(D, model, p, st, ctx), ps)
+            e, back = DeepMD.model_parameter_pullback(model, D, ctx, ps, st)
+            energy, zygote_back = Zygote.pullback(p -> DeepMD.total_energy(D, model, p, st, ctx), ps)
             @test ForwardDiff.value(sum(e)) ≈ ForwardDiff.value(energy) rtol=1e-13
             g = back(ones(length(e)))
             reference = only(zygote_back(one(ForwardDiff.value(energy))))
             @test restored_vector(ps, g) ≈ restored_vector(ps, reference) rtol=1e-12
             config == "single_type" && @test g.fitting.nets[1] === nothing
             if name == "se_e2_a_cmp_dp_compressed"
-                @test all(n -> n isa DeepMDMolly.TabulatedNet, model.descriptor.embeddings)
+                @test all(n -> n isa DeepMD.TabulatedNet, model.descriptor.embeddings)
                 @test all(isnothing, g.descriptor.embeddings)
                 if config == "triclinic" && eltype(D) <: ForwardDiff.Dual
-                    real_grad(X) = last(DeepMDMolly.model_parameter_pullback(model, X, ctx, ps, st))(ones(size(X, 3)))
+                    real_grad(X) = last(DeepMD.model_parameter_pullback(model, X, ctx, ps, st))(ones(size(X, 3)))
                     h = 1e-6
                     fd = (restored_vector(ps, real_grad(nb.D .+ h .* u)) .-
                           restored_vector(ps, real_grad(nb.D .- h .* u))) ./ (0.6h) .+
@@ -171,7 +171,7 @@ restored_vector(ps, g) = reduce(vcat, restored(ps, g))
         end
     end
 end
-@test DeepMDMolly.model_parameter_pullback(first(load_model(model_path("dpa1"))), nothing,
+@test DeepMD.model_parameter_pullback(first(load_model(model_path("dpa1"))), nothing,
                                            nothing, nothing, nothing) === nothing
 
 # The embedding network runs once per distinct padded input (see shared_padding): the
@@ -193,26 +193,26 @@ end
         end
         U = randn(rng, size(R0)) .* reshape(mask, 1, nslot, nat)
         @testset "$label, $(eltype(R))" for R in (R0, ForwardDiff.Dual{TrainingGradientTag}.(R0, U))
-            rows = DeepMDMolly.shared_padding(reshape(R[1:1, :, :], 1, :), mask)
+            rows = DeepMD.shared_padding(reshape(R[1:1, :, :], 1, :), mask)
             if label == "grouped"
                 @test rows !== nothing && rows.nc == count(!iszero, mask) + 2
             else
                 @test rows === nothing
             end
-            ΔT = randn(rng, DeepMDMolly.out_dims(net), 4, nat)
-            T, back = DeepMDMolly.contract_pullback(net, R, p, mask)
+            ΔT = randn(rng, DeepMD.out_dims(net), 4, nat)
+            T, back = DeepMD.contract_pullback(net, R, p, mask)
             ΔR, Δp = back(ΔT)
-            T_np, back_np = DeepMDMolly.contract_pullback(net, R, p, mask; need_input=false)
+            T_np, back_np = DeepMD.contract_pullback(net, R, p, mask; need_input=false)
             ΔR_np, Δp_np = back_np(ΔT)
             @test T_np == T
-            @test ΔR_np isa DeepMDMolly.ChainRulesCore.NoTangent
-            @test restored_vector(p, DeepMDMolly.ChainRulesCore.unthunk(Δp_np)) ≈
-                  restored_vector(p, DeepMDMolly.ChainRulesCore.unthunk(Δp)) rtol=1e-14
-            reference(R, p) = sum(ΔT .* DeepMDMolly.embed_contract(net, p, R))
+            @test ΔR_np isa DeepMD.ChainRulesCore.NoTangent
+            @test restored_vector(p, DeepMD.ChainRulesCore.unthunk(Δp_np)) ≈
+                  restored_vector(p, DeepMD.ChainRulesCore.unthunk(Δp)) rtol=1e-14
+            reference(R, p) = sum(ΔT .* DeepMD.embed_contract(net, p, R))
             gR, gp = Zygote.gradient(reference, R, p)
             v(x) = ForwardDiff.value.(x)
-            @test v(T) ≈ v(DeepMDMolly.embed_contract(net, p, R)) rtol=1e-13
-            @test restored_vector(p, DeepMDMolly.ChainRulesCore.unthunk(Δp)) ≈ restored_vector(p, gp) rtol=1e-12
+            @test v(T) ≈ v(DeepMD.embed_contract(net, p, R)) rtol=1e-13
+            @test restored_vector(p, DeepMD.ChainRulesCore.unthunk(Δp)) ≈ restored_vector(p, gp) rtol=1e-12
             real = reshape(mask .!= 0, 1, nslot, nat)
             @test restored_leaf(R, ΔR .* real) ≈ restored_leaf(R, gR .* real) rtol=1e-12
         end
@@ -225,7 +225,7 @@ end
     rng = Xoshiro(7)
     dual(dims...) = ForwardDiff.Dual{TrainingGradientTag}.(randn(rng, V, dims...), randn(rng, V, dims...))
     plain(dims...) = randn(rng, V, dims...)
-    bt = DeepMDMolly.batched_transpose
+    bt = DeepMD.batched_transpose
     matrices = [(plain(5, 3), dual(3, 7)), (plain(3, 5)', dual(3, 7)), (dual(5, 3), plain(3, 7)),
              (dual(5, 3), plain(7, 3)'), (dual(5, 3), dual(7, 3)'), (dual(5, 3), dual(3, 7)),
              (dual(3, 5)', dual(3, 7)), (plain(5, 3), plain(3, 7)), (dual(3, 5)', plain(3, 7)),
@@ -238,8 +238,8 @@ end
                (dual(5, 3, 4), dual(3, 7, 1)), (bt(dual(3, 5, 4)), plain(3, 7, 4)),
                (plain(130, 140, 2), dual(140, 3, 2))]
     tol = 10eps(V)
-    for (product, reference, cases) in ((DeepMDMolly.mm, *, matrices),
-                                        (DeepMDMolly.bmm, DeepMDMolly.batched_mul, batched))
+    for (product, reference, cases) in ((DeepMD.mm, *, matrices),
+                                        (DeepMD.bmm, DeepMD.batched_mul, batched))
         for (A, B) in cases
             C, R = product(A, B), reference(A, B)
             @test typeof(C) == typeof(R)
@@ -251,22 +251,22 @@ end
 end
 
 @testset "workspace" begin
-    ws = DeepMDMolly.Workspace()
-    a, b = DeepMDMolly.with_workspace(ws) do
-        DeepMDMolly.buffer(Float64, 3, 4), DeepMDMolly.buffer(Float32, 2)
+    ws = DeepMD.Workspace()
+    a, b = DeepMD.with_workspace(ws) do
+        DeepMD.buffer(Float64, 3, 4), DeepMD.buffer(Float32, 2)
     end
     @test size(a) == (3, 4) && eltype(b) == Float32
-    a2, b2, c2 = DeepMDMolly.with_workspace(ws) do
-        DeepMDMolly.buffer(Float64, 3, 4), DeepMDMolly.buffer(Float32, 3), DeepMDMolly.buffer(Int, 1)
+    a2, b2, c2 = DeepMD.with_workspace(ws) do
+        DeepMD.buffer(Float64, 3, 4), DeepMD.buffer(Float32, 3), DeepMD.buffer(Int, 1)
     end
     @test pointer(a2) == pointer(a)   # same request: the same memory
     @test size(b2) == (3,) && eltype(b2) == Float32
     @test length(ws.arrays) == 3
     # A smaller request of the same type reuses the memory where arrays can wrap it.
-    a3 = DeepMDMolly.with_workspace(() -> DeepMDMolly.buffer(Float64, 2, 5), ws)
+    a3 = DeepMD.with_workspace(() -> DeepMD.buffer(Float64, 2, 5), ws)
     @test size(a3) == (2, 5)
     VERSION >= v"1.11" && @test pointer(a3) == pointer(a)
-    @test DeepMDMolly.buffer(Float64, 3, 4) !== a   # no active workspace: a new array
+    @test DeepMD.buffer(Float64, 3, 4) !== a   # no active workspace: a new array
 
     # A parameter gradient at dual displacements, twice under one workspace, equals the
     # gradient without one.
@@ -275,19 +275,19 @@ end
         g = f["frame_0"]
         read(g["coord"]), read(g["cell"]), vec(read(g["atype"])) .+ 1
     end
-    nb, order, ctx = DeepMDMolly.prepare(DeepPotential(model, ps, st), x, cell, types)
+    nb, order, ctx = DeepMD.prepare(DeepPotential(model, ps, st), x, cell, types)
     u = randn(Xoshiro(3), size(nb.D)) .* reshape(nb.mask, 1, size(nb.mask)...)
     D = ForwardDiff.Dual{TrainingGradientTag}.(nb.D, u)
-    gradient() = only(Zygote.gradient(p -> DeepMDMolly.total_energy(D, model, p, st, ctx), ps))
+    gradient() = only(Zygote.gradient(p -> DeepMD.total_energy(D, model, p, st, ctx), ps))
     real_leaves(g) = parameter_map(vec, training_gradient(ps, g, 0.3))
     flatten(t) = reduce(vcat, parameter_leaves(t))
     plain = flatten(real_leaves(gradient()))
-    ws = DeepMDMolly.Workspace()
-    first_use = DeepMDMolly.with_workspace(gradient, ws)
+    ws = DeepMD.Workspace()
+    first_use = DeepMD.with_workspace(gradient, ws)
     @test flatten(real_leaves(first_use)) ≈ plain rtol=1e-13
     kept = deepcopy(first_use)
-    @test DeepMDMolly.with_workspace(gradient, ws) == kept
+    @test DeepMD.with_workspace(gradient, ws) == kept
     @test first_use == kept   # results are new arrays, which later evaluations leave alone
-    forces() = only(Zygote.gradient(D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), nb.D))
-    @test DeepMDMolly.with_workspace(forces, DeepMDMolly.Workspace()) ≈ forces() rtol=1e-13
+    forces() = only(Zygote.gradient(D -> DeepMD.total_energy(D, model, ps, st, ctx), nb.D))
+    @test DeepMD.with_workspace(forces, DeepMD.Workspace()) ≈ forces() rtol=1e-13
 end

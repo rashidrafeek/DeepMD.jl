@@ -13,13 +13,13 @@ two 10-core sockets), one pinned CPU core and one Julia/BLAS/PyTorch thread per
 run:
 
 1. **50,000-update accuracy & learning-curve comparison (seeds 1 and 2)** —
-   DeepMDMolly `4244918` (prior to the water-frame, padding-collapse and
+   DeepMD `4244918` (prior to the water-frame, padding-collapse and
    `model_pullback` optimizations) vs `deepmd-kit 3.0.1` (PyTorch `2.4.1`, CPU).
    Julia matches deepmd-kit's energy and force RMSEs and learning curves across
    all 50,000 updates.
 2. **Paired 1,500-update timing, compile and memory benchmark on `bf88782`** —
-   DeepMDMolly `bf88782` followed immediately by `deepmd-kit 3.0.1` on the same
-   idle core (Socket 0, CPU 2). DeepMDMolly `bf88782` is **1.19× faster per
+   DeepMD `bf88782` followed immediately by `deepmd-kit 3.0.1` on the same
+   idle core (Socket 0, CPU 2). DeepMD `bf88782` is **1.19× faster per
    update** (`0.392 s/update` vs `0.465 s/update`), **1.63× faster than
    `4244918`**, finishes even the 1,500-update wall time faster including
    compilation (`698 s` vs `733 s`), and uses **2.10× more peak RSS** (`2.18 GiB`
@@ -59,9 +59,9 @@ Final held-out validation RMSE on `data_3` after 50,000 updates:
 
 | Seed | Implementation | Energy (eV/atom) | Force (eV/Å) |
 |---:|---|---:|---:|
-| 1 | DeepMDMolly | 6.32e-4 | 6.87e-2 |
-| 2 | DeepMDMolly | 6.86e-4 | 6.48e-2 |
-| **mean ± sd** | **DeepMDMolly** | **6.59e-4 ± 0.38e-4** | **6.68e-2 ± 0.28e-2** |
+| 1 | DeepMD | 6.32e-4 | 6.87e-2 |
+| 2 | DeepMD | 6.86e-4 | 6.48e-2 |
+| **mean ± sd** | **DeepMD** | **6.59e-4 ± 0.38e-4** | **6.68e-2 ± 0.28e-2** |
 | 1 | deepmd-kit 3.0.1 | 6.30e-4 | 6.85e-2 |
 | 2 | deepmd-kit 3.0.1 | 6.65e-4 | 6.82e-2 |
 | **mean ± sd** | **deepmd-kit 3.0.1** | **6.47e-4 ± 0.25e-4** | **6.83e-2 ± 0.02e-2** |
@@ -80,7 +80,7 @@ Both 50,000-update Julia-exported `trained.dp` models were loaded back into
 | 1 | 6.32425845338671e-4 | 6.324258453383052e-4 | 3.7e-16 | 6.870561216232735e-2 | 6.870561216232747e-2 | 1.2e-16 |
 | 2 | 6.855982890630069e-4 | 6.855982890642506e-4 | 1.2e-15 | 6.480368486009236e-2 | 6.480368486009236e-2 | 0 |
 
-*(Note on schema versions: `DeepMDMollyTraining` writes the `deepmd-kit 3.2` `.dp`
+*(Note on schema versions: `DeepMDTraining` writes the `deepmd-kit 3.2` `.dp`
 schema — `Layer @version 2` with `trainable` and `Fitting @version 4`. Because
 `heisenberg` has `deepmd-kit 3.0.1`, those four keys were downgraded in memory
 to `Layer @version 1` and `Fitting @version 2` to deserialize into PyTorch
@@ -119,7 +119,7 @@ Validation RMSE on `data_3`, mean ± standard deviation over seeds 1–2 (every
 | 47,500 | 6.10e-4 ± 2.8e-5 | 6.48e-4 ± 2.5e-5 | 0.0668 ± 0.0028 | 0.0683 ± 0.0002 |
 | 50,000 | 6.59e-4 ± 3.8e-5 | 6.47e-4 ± 2.5e-5 | 0.0668 ± 0.0028 | 0.0683 ± 0.0002 |
 
-At initialization (step 0), DeepMDMolly starts at `0.454` / `0.659` eV/atom and
+At initialization (step 0), DeepMD starts at `0.454` / `0.659` eV/atom and
 `0.818` / `0.817` eV/Å (seeds 1 / 2). Forces decrease smoothly together throughout
 the run and plateau around step 30,000; energy spikes between steps 5,000 and
 15,000 occur in both implementations while the force prefactor still dominates.
@@ -135,7 +135,7 @@ execution (`CUDA_VISIBLE_DEVICES=`).
 Run sequentially on the same idle core (Socket 0, CPU 2; seed 1, validation every
 500 updates, `callback`-based checkpointing without rescanning `train`):
 
-| Metric | DeepMDMolly `bf88782` | deepmd-kit 3.0.1 (PyTorch 2.4.1, CPU) |
+| Metric | DeepMD `bf88782` | deepmd-kit 3.0.1 (PyTorch 2.4.1, CPU) |
 |---|---:|---:|
 | Initialization / data prep | 9.28 s | ~31 s (neighbor stats + packing) |
 | First update (compilation) | 24.03 s | 1.37 s |
@@ -172,8 +172,8 @@ cores 2 and 3; deepmd-kit on Socket 1 cores 12 and 13):
 
 | Run | Process wall time | Peak RSS (GiB) | Steady s/update |
 |---|---:|---:|---:|
-| DeepMDMolly `4244918`, seed 1 | 32,359.9 s (8.99 h) | 2.50 | 0.6369\* |
-| DeepMDMolly `4244918`, seed 2 | 32,584.5 s (9.05 h) | 2.51 | 0.6405\* |
+| DeepMD `4244918`, seed 1 | 32,359.9 s (8.99 h) | 2.50 | 0.6369\* |
+| DeepMD `4244918`, seed 2 | 32,584.5 s (9.05 h) | 2.51 | 0.6405\* |
 | deepmd-kit 3.0.1, seed 1 | 23,534.9 s (6.54 h) | 1.03 | 0.4700 |
 | deepmd-kit 3.0.1, seed 2 | 24,026.2 s (6.67 h) | 1.03 | 0.4798 |
 
@@ -182,16 +182,16 @@ averages were `0.6403` and `0.6448 s/update`).
 
 ### Remaining gaps
 
-- **Peak memory:** DeepMDMolly uses `2.18 GiB` vs deepmd-kit's `1.03 GiB` (2.10×),
+- **Peak memory:** DeepMD uses `2.18 GiB` vs deepmd-kit's `1.03 GiB` (2.10×),
   largely from Julia's runtime, compiled code images, and dual-number workspace
   buffers.
 - **Compilation latency:** A cold first update takes `24.0 s` (and package
   precompilation ~5.5 min on a single Broadwell core), though for realistic
   training runs of thousands to tens of thousands of updates this is quickly
-  amortized—by update ~500 on water, DeepMDMolly already catches up to
+  amortized—by update ~500 on water, DeepMD already catches up to
   deepmd-kit's total wall time (which spends ~31 s computing neighbor stats).
 - **Hardware scope:** These results are CPU-only, single-threaded, `Float64`.
-  GPU training is not yet implemented in `DeepMDMollyTraining`.
+  GPU training is not yet implemented in `DeepMDTraining`.
 
 ## Reproduce
 
@@ -215,14 +215,14 @@ steps=50000
 every=2500
 for seed in 1 2; do
     /usr/bin/time -f 'elapsed_seconds=%e\npeak_rss_kib=%M' -o "$out/julia_seed$seed/resources.txt" \
-        julia --startup-file=no --threads=1 --project=lib/DeepMDMollyTraining \
+        julia --startup-file=no --threads=1 --project=lib/DeepMDTraining \
         dev/benchmarks/training_water.jl train "$data" "$steps" "$out/julia_seed$seed" "$seed" "$every"
 
     python dev/benchmarks/training_water_deepmd.py config "$recipe" "$data" "$steps" "$seed" "$every" "$out/deepmd_seed$seed"
     (cd "$out/deepmd_seed$seed" && CUDA_VISIBLE_DEVICES= /usr/bin/time -f 'elapsed_seconds=%e\npeak_rss_kib=%M' -o resources.txt \
         dp --pt train input.json)
     python dev/benchmarks/training_water_deepmd.py convert "$out/deepmd_seed$seed"
-    julia --startup-file=no --threads=1 --project=lib/DeepMDMollyTraining \
+    julia --startup-file=no --threads=1 --project=lib/DeepMDTraining \
         dev/benchmarks/training_water.jl score "$data" "$out/deepmd_seed$seed"
 done
 ```

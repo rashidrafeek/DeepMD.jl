@@ -1,6 +1,6 @@
 # Model files
 
-DeepMDMolly evaluates models trained with
+DeepMD evaluates models trained with
 [deepmd-kit](https://github.com/deepmodeling/deepmd-kit). This page explains which files it
 reads, which models it supports, and how to look inside a model file.
 
@@ -18,7 +18,7 @@ A DeePMD energy model has:
 
 ## File formats
 
-| File | Made by | Loads in DeepMDMolly |
+| File | Made by | Loads in DeepMD |
 |:-----|:--------|:---------------------|
 | `.dp` | `dp convert-backend` (deepmd-kit ≥ 3), and `dp --dp compress` | directly, compressed or not |
 | `.pb` | `dp freeze`, and `dp compress` (TensorFlow backend) | directly, compressed or not |
@@ -40,24 +40,24 @@ PyTorch model with:
 dp convert-backend model.pth model.dp
 ```
 
-This needs a Python with deepmd-kit 3 installed, but only once; DeepMDMolly then uses the
+This needs a Python with deepmd-kit 3 installed, but only once; DeepMD then uses the
 `.dp` file on its own.
 
 ### `.pb`: TensorFlow frozen models
 
 Models trained with deepmd-kit's TensorFlow backend (the only backend before deepmd-kit
-3) are frozen into `.pb` files. DeepMDMolly reads these directly, without TensorFlow.
+3) are frozen into `.pb` files. DeepMD reads these directly, without TensorFlow.
 The file must contain its training input, as files frozen by deepmd-kit 2.2 and later do;
 older ones fail with an error saying so.
 
 *Compressed* models, made by `dp compress`, replace the embedding networks by tables of
-polynomials, which are faster to evaluate. DeepMDMolly evaluates the tables as deepmd-kit
+polynomials, which are faster to evaluate. DeepMD evaluates the tables as deepmd-kit
 does. Load compressed models from the `.pb` file: `dp convert-backend` drops the tables
 and leaves a `.dp` file without embedding networks.
 
 ## Supported models
 
-DeepMDMolly supports deepmd-kit's **energy models** (`ener`). Models that predict other
+DeepMD supports deepmd-kit's **energy models** (`ener`). Models that predict other
 properties (dipoles, polarizabilities, densities of states), models of magnetic spins
 (deepmd-kit's `spin` models) and DPA-4 are not supported yet. A model with an unsupported
 feature fails to load with an error that names it.
@@ -76,7 +76,7 @@ feature fails to load with an error that names it.
 Compressed `.dp` files, made by deepmd-kit's `dp --dp compress`, load directly for
 `se_e2_a`, `se_e2_r`, DPA-1 and `se_atten_v2`. deepmd-kit cannot write other compressed
 models as `.dp` files (its PyTorch backend keeps DPA-2's tables inside the `.pth` file),
-so compress those, DPA-2 among them, with DeepMDMolly instead: see
+so compress those, DPA-2 among them, with DeepMD instead: see
 [Compressing models](@ref). `se_e3_tebd` and DPA-3 cannot be compressed. From TensorFlow,
 `se_atten` is supported in its default `concat` mode, without `smooth_type_embedding`,
 `attn_mask` or `exclude_types`. DPA-3 models may use dynamic neighbor selection
@@ -87,7 +87,7 @@ DPA-3 may be computed from each element's electron configuration (`use_econf_teb
 type map must then name elements.
 
 DPA-2 and DPA-3 are *message-passing* models: each layer passes features between
-neighboring atoms, so an atom's energy depends on atoms beyond the cutoff. DeepMDMolly
+neighboring atoms, so an atom's energy depends on atoms beyond the cutoff. DeepMD
 evaluates them on the whole structure at once, layer by layer, while the other models
 compute each atom's energy from its own neighbors alone. They are used the same way,
 in Molly simulations too; only their per-atom virials cost more (see
@@ -129,7 +129,7 @@ pot = DeepPotential("omat24.dp")
 ```
 
 These models are stored in single precision, and deepmd-kit evaluates them in single
-precision. DeepMDMolly evaluates them in double precision unless given `precision=Float32`
+precision. DeepMD evaluates them in double precision unless given `precision=Float32`
 (see [Precision](@ref)), so expect differences from deepmd-kit at the level of
 single-precision rounding.
 
@@ -154,9 +154,9 @@ dictionary, the same for both formats. This is useful to check a model's type ma
 cutoff and descriptor before using it:
 
 ```@example models
-using DeepMDMolly
+using DeepMD
 
-tree = read_dp(pkgdir(DeepMDMolly, "test", "fixtures", "models", "lj_binary.dp"))
+tree = read_dp(pkgdir(DeepMD, "test", "fixtures", "models", "lj_binary.dp"))
 model = tree["model"]
 model["type_map"]
 ```
@@ -169,7 +169,7 @@ descriptor["type"], descriptor["rcut"], descriptor["sel"]
 For a TensorFlow model, here a compressed one:
 
 ```@example models
-tree = read_pb(pkgdir(DeepMDMolly, "test", "fixtures", "models", "se_e2_a_tf_compressed.pb"))
+tree = read_pb(pkgdir(DeepMD, "test", "fixtures", "models", "se_e2_a_tf_compressed.pb"))
 tree["model"]["descriptor"]["type"]
 ```
 
@@ -209,5 +209,5 @@ write_dp("model.dp", read_pb("model.pb"))
 
 For an uncompressed `se_e2_a` model, deepmd-kit can use the result too. Other models'
 descriptions can describe the TensorFlow version of the model, which differs slightly
-from deepmd-kit's other backends; only DeepMDMolly reads them correctly. See
+from deepmd-kit's other backends; only DeepMD reads them correctly. See
 [Differences from deepmd-kit](@ref) for the details.

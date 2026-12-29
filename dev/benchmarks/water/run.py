@@ -1,14 +1,14 @@
 """Run the water benchmark from start to finish and record the results.
 
 Prepares the models and structures from deepmd-kit's water example (prepare.py), times
-DeepMDMolly on 1 thread and on one per core (bench.jl) and deepmd-kit with several thread
+DeepMD on 1 thread and on one per core (bench.jl) and deepmd-kit with several thread
 settings (bench_deepmd.py), and writes to results/<date>-<commit>/:
 
     results.csv      one row per code, thread setting, model and structure
     tables.md        the tables for README.md, made from results.csv (report.py)
     environment.txt  the machine, the versions used, deepmd-kit's commit, and checksums
     Manifest.toml    the Julia packages used
-    code.diff        uncommitted changes to DeepMDMolly's code, if any
+    code.diff        uncommitted changes to DeepMD's code, if any
 
 Run with a Python that has deepmd-kit 3.2.0 and its TensorFlow backend:
     python run.py [--cores N] [--julia CMD] [--workdir DIR]
@@ -50,7 +50,7 @@ def git(*args):
 
 
 def code_version():
-    """The commit of DeepMDMolly's code, marked dirty if the code differs from it (as in bench.jl)."""
+    """The commit of DeepMD's code, marked dirty if the code differs from it (as in bench.jl)."""
     commit = git("rev-parse", "--short", "HEAD").strip()
     return commit + "-dirty" if git("status", "--porcelain", "--", *CODE) else commit
 
@@ -132,7 +132,7 @@ def record_environment(out, work, julia, version, machine, reused=""):
     dirty = version.endswith("-dirty")
     lines = [f"Run {datetime.datetime.now():%Y-%m-%d %H:%M}: python {' '.join(sys.argv)}",
              f"Machine: {machine}, {platform.platform()}",
-             f"DeepMDMolly: {git('rev-parse', 'HEAD').strip()}"
+             f"DeepMD: {git('rev-parse', 'HEAD').strip()}"
              + (", with the changes in code.diff and these files changed:" if dirty else ""),
              *(["  " + line for line in git("status", "--short", "--", *CODE).splitlines()] if dirty else []),
              f"deepmd-kit source: {upstream}",

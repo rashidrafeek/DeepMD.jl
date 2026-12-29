@@ -130,9 +130,9 @@ mutable struct TrainingRun
 end
 
 function check_model(model)
-    model isa DeepMDMolly.EnergyModel{<:DeepMDMolly.DescrptSeA} ||
+    model isa DeepMD.EnergyModel{<:DeepMD.DescrptSeA} ||
         throw(ArgumentError("training requires standard se_e2_a"))
-    all(n -> n isa DeepMDMolly.DPNet, model.descriptor.embeddings) ||
+    all(n -> n isa DeepMD.DPNet, model.descriptor.embeddings) ||
         throw(ArgumentError("training requires uncompressed networks"))
     f = model.fitting
     f.numb_fparam == f.numb_aparam == f.dim_case_embd == 0 ||
@@ -181,13 +181,13 @@ end
 # Per task, one workspace for each kind of pass: the hand-written derivatives then reuse
 # their temporary arrays from frame to frame. Each pass allocates the same sequence of
 # arrays for frames of one size, which separate workspaces keep from interleaving.
-workspaces() = get!(task_local_storage(), :DeepMDMollyTraining_workspaces) do
-    (; energy=DeepMDMolly.Workspace(), forces=DeepMDMolly.Workspace(), mixed=DeepMDMolly.Workspace())
-end::NamedTuple{(:energy, :forces, :mixed), NTuple{3, DeepMDMolly.Workspace}}
+workspaces() = get!(task_local_storage(), :DeepMDTraining_workspaces) do
+    (; energy=DeepMD.Workspace(), forces=DeepMD.Workspace(), mixed=DeepMD.Workspace())
+end::NamedTuple{(:energy, :forces, :mixed), NTuple{3, DeepMD.Workspace}}
 
 function frame_gradient(run, frame, weights; intensive=true)
     maximum(frame.types) <= length(run.model.type_map) || throw(ArgumentError("unknown atom type"))
-    prepared = DeepMDMolly.prepare_frame(
+    prepared = DeepMD.prepare_frame(
         run.model, run.ps, run.st, frame.coords, frame.cell, frame.types)
     # The prepared frame's type is not inferred: a function barrier.
     return frame_gradient(run, frame, weights, prepared.neighbors, prepared.order,
@@ -199,13 +199,13 @@ function frame_gradient(run, frame, weights, nb, order, ctx, intensive)
     n = length(frame.types)
     m = size_norm(n, intensive)
     if weights.forces == 0 && weights.virial == 0
-        energy, raw = DeepMDMolly.with_workspace(() -> parameter_gradient(run, nb.D, ctx), ws.energy)
+        energy, raw = DeepMD.with_workspace(() -> parameter_gradient(run, nb.D, ctx), ws.energy)
         c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
         error = frame.energy === nothing ? 0.0 : (energy - frame.energy)^2 / m
         return (; energy=error, forces=0.0, virial=0.0), restore_gradient(run.ps, raw, c)
     end
-    energy, G = DeepMDMolly.with_workspace(() -> displacement_gradient(run, nb.D, ctx), ws.forces)
-    pred = (; energy, DeepMDMolly.forces_virial(G, nb, order)...)
+    energy, G = DeepMD.with_workspace(() -> displacement_gradient(run, nb.D, ctx), ws.forces)
+    pred = (; energy, DeepMD.forces_virial(G, nb, order)...)
     c = frame.energy === nothing ? 0.0 : 2weights.energy * (energy - frame.energy) / m
     a = frame.forces === nothing ? zeros(3, n) :
         (2weights.forces / (3n)) .* (pred.forces - frame.forces)[:, order.perm]
@@ -213,7 +213,7 @@ function frame_gradient(run, frame, weights, nb, order, ctx, intensive)
         (2weights.virial / (9m)) .* (pred.virial - frame.virial)
     u = force_residual(nb, a, B)
     dual = ForwardDiff.Dual{GeometryTangent}.(nb.D, u)
-    raw = last(DeepMDMolly.with_workspace(() -> parameter_gradient(run, dual, ctx), ws.mixed))
+    raw = last(DeepMD.with_workspace(() -> parameter_gradient(run, dual, ctx), ws.mixed))
     return component_errors(pred, frame; intensive), restore_gradient(run.ps, raw, c)
 end
 
@@ -221,20 +221,20 @@ end
 # arrays, through Zygote otherwise. Avoiding Zygote keeps first-update compilation short
 # and avoids the Julia 1.13 Zygote/Distributions clash when Molly is also loaded.
 function displacement_gradient(run, D, ctx)
-    if D isa Array{<:DeepMDMolly.CPUFloat, 3}
-        e, back = DeepMDMolly.model_pullback(run.model, D, ctx, run.ps, run.st)
+    if D isa Array{<:DeepMD.CPUFloat, 3}
+        e, back = DeepMD.model_pullback(run.model, D, ctx, run.ps, run.st)
         return sum(e), back(fill!(similar(e), one(eltype(e))))
     end
-    energy, back = Zygote.pullback(x -> DeepMDMolly.total_energy(x, run.model, run.ps, run.st, ctx), D)
+    energy, back = Zygote.pullback(x -> DeepMD.total_energy(x, run.model, run.ps, run.st, ctx), D)
     return energy, only(back(one(energy)))
 end
 
 # The energy and its parameter gradient at displacements D: through the hand-written
 # derivatives where the core package chains them, through Zygote otherwise.
 function parameter_gradient(run, D, ctx)
-    pulled = DeepMDMolly.model_parameter_pullback(run.model, D, ctx, run.ps, run.st)
+    pulled = DeepMD.model_parameter_pullback(run.model, D, ctx, run.ps, run.st)
     if pulled === nothing
-        energy, back = Zygote.pullback(p -> DeepMDMolly.total_energy(D, run.model, p, run.st, ctx), run.ps)
+        energy, back = Zygote.pullback(p -> DeepMD.total_energy(D, run.model, p, run.st, ctx), run.ps)
         return energy, only(back(one(energy)))
     end
     e, back = pulled

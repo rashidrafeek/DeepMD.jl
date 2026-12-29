@@ -2,7 +2,7 @@
 # A view instead of an Array selects the generic code path.
 
 using Zygote
-using DeepMDMolly: DPLayer, layer_forward, fitting_forward, se_a_forward, total_energy, SiLUT
+using DeepMD: DPLayer, layer_forward, fitting_forward, se_a_forward, total_energy, SiLUT
 import NNlib
 import LuxCore
 
@@ -41,8 +41,8 @@ end
     pot = DeepPotential(model, ps, st)
     for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
-        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
-        e, back = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
+        nb, order, ctx = DeepMD.prepare(pot, x, cell, types)
+        e, back = DeepMD.model_pullback(model, nb.D, ctx, ps, st)
         G = back(ones(length(e)))
         Gz = only(Zygote.gradient(D -> total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
         @test G ≈ Gz rtol = 1e-12 atol = 1e-15
@@ -57,12 +57,12 @@ end
     pot = DeepPotential(model, ps, st)
     for config in fixture_configs()
         (; x, cell, types) = fixture_config(config)
-        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
-        e, _ = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
-        @test DeepMDMolly.atomic_energies(model, view(nb.D, :, :, :), ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
+        nb, order, ctx = DeepMD.prepare(pot, x, cell, types)
+        e, _ = DeepMD.model_pullback(model, nb.D, ctx, ps, st)
+        @test DeepMD.atomic_energies(model, view(nb.D, :, :, :), ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
         # Energy-only evaluations take the same forward pass without keeping its states.
         # (Linear models weight their parts' energies with the generic code.)
-        @test DeepMDMolly.model_energies(model, nb.D, ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
+        @test DeepMD.model_energies(model, nb.D, ctx, ps, st) ≈ e rtol = 1e-12 atol = 1e-14
     end
 end
 
@@ -73,7 +73,7 @@ end
     # single_type leaves two types without atoms, and their networks unused.
     for config in ("triclinic", "single_type")
         (; x, cell, types) = fixture_config(config)
-        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
+        nb, order, ctx = DeepMD.prepare(pot, x, cell, types)
         D = nb.D
         E(D, ps) = total_energy(D, model, ps, st, ctx)
         @test E(D, ps) ≈ E(view(D, :, :, :), ps)
@@ -81,7 +81,7 @@ end
         gD_ref, gps_ref = Zygote.gradient(E, view(D, :, :, :), ps)
         @test gD ≈ gD_ref
         @test same_gradient(gps, gps_ref)
-        model isa DeepMDMolly.EnergyModel || continue
+        model isa DeepMD.EnergyModel || continue
         # The fitting alone.
         desc = first(model.descriptor((D, ctx), ps.descriptor, st.descriptor))
         fit(desc, nps) = sum(abs2, fitting_forward(model.fitting, desc, ctx, nps))

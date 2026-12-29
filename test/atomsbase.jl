@@ -71,8 +71,8 @@ end
     # A backend whose package is not loaded is rejected when the potential is built.
     @test_throws "using Enzyme" DeepPotential(model_path("se_e2_a"); backend=AutoEnzyme())
     # Views of CPU arrays are not device arrays.
-    @test !DeepMDMolly.on_device(view(zeros(3, 4, 5), :, 1:2, :))
-    @test !DeepMDMolly.on_device(reshape(view(zeros(3, 4), :, 1:2), 2, 3))
+    @test !DeepMD.on_device(view(zeros(3, 4, 5), :, 1:2, :))
+    @test !DeepMD.on_device(reshape(view(zeros(3, 4), :, 1:2), 2, 3))
     # The potential is the last argument.
     (; x, cell, types) = fixture_config("cluster")
     @test_throws "last argument" evaluate(pot, x, cell, types)

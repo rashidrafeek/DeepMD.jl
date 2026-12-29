@@ -1,11 +1,11 @@
 """
-    DeepMDMolly
+    DeepMD
 
 A native Julia implementation of deepmd-kit (DeePMD) energy models, loaded from
 deepmd-kit's `.dp` files or TensorFlow frozen models (`.pb`) and usable from
 AtomsCalculators and Molly.
 """
-module DeepMDMolly
+module DeepMD
 
 using LinearAlgebra: Adjoint, BLAS, Transpose, cross, det, dot, mul!, norm
 using Random: AbstractRNG, Xoshiro

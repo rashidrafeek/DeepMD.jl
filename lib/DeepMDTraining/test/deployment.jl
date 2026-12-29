@@ -55,7 +55,7 @@
             file["coords"], file["types"] = x, types
         end
         script = """
-            using DeepMDMolly, HDF5
+            using DeepMD, HDF5
             x, t = h5open(ARGS[2], "r") do f
                 read(f["coords"]), read(f["types"])
             end
@@ -72,12 +72,12 @@
             @test read(file["forces"]) ≈ expected.forces atol=1e-12
             @test read(file["virial"]) ≈ expected.virial atol=1e-12
         end
-        if haskey(ENV, "DEEPMDMOLLY_TRAINING_PYTHON")
+        if haskey(ENV, "DEEPMD_TRAINING_PYTHON")
             frame = frames[1]
             input, output = joinpath(dir, "inputs.npz"), joinpath(dir, "outputs.npz")
             NPZ.npzwrite(input, Dict("coord" => reshape(vec(frame.coords), 1, :),
                                      "types" => frame.types .- 1))
-            python = ENV["DEEPMDMOLLY_TRAINING_PYTHON"]
+            python = ENV["DEEPMD_TRAINING_PYTHON"]
             run(`$python $(joinpath(@__DIR__, "compare_deepmd.py")) $exported $input $output`)
             reference = NPZ.npzread(output)
             actual = evaluate(frame.coords, frame.cell, frame.types, loaded)

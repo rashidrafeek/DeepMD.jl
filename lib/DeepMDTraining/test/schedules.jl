@@ -167,7 +167,7 @@
     @test scratch.tree["model_def_script"]["fitting_net"]["resnet_dt"]
     @test SeE2ASpec(type_map=["Ar"], sel=[4], resnet_dt=false).fitting_resnet_dt == false
 
-    if haskey(ENV, "DEEPMDMOLLY_TRAINING_PYTHON")
+    if haskey(ENV, "DEEPMD_TRAINING_PYTHON")
         # deepmd-kit's own schedule and EnergyStdLoss on the same predictions.
         steps = [0, 1, 499, 500, 7_321, 19_999]
         p = evaluate(x, nothing, types, DeepPotential(initial.model, initial.ps, initial.st))
@@ -181,7 +181,7 @@
                 "force_pred" => row(p.forces), "force_label" => row(frame.forces),
                 "virial_pred" => row(permutedims(p.virial)),
                 "virial_label" => row(permutedims(frame.virial))))
-            python = ENV["DEEPMDMOLLY_TRAINING_PYTHON"]
+            python = ENV["DEEPMD_TRAINING_PYTHON"]
             run(`$python $(joinpath(@__DIR__, "compare_schedule.py")) $input $output`)
             ref = NPZ.npzread(output)
             dp = ExponentialDecay(start=2e-3, stop=1e-5, steps=20_000, decay_steps=500)

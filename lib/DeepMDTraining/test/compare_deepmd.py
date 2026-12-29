@@ -1,6 +1,6 @@
 """Independent PyTorch evaluation of a Julia-exported model.
 
-Called by deployment.jl when DEEPMDMOLLY_TRAINING_PYTHON names a Python
+Called by deployment.jl when DEEPMD_TRAINING_PYTHON names a Python
 environment with deepmd-kit, PyTorch and NumPy.
 """
 import sys

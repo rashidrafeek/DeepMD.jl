@@ -1,21 +1,21 @@
 # Getting started
 
 This tutorial loads a DeePMD model, builds an atomic structure, and computes its energy,
-forces and virial. It assumes you have [installed](@ref Installation) DeepMDMolly,
+forces and virial. It assumes you have [installed](@ref Installation) DeepMD,
 AtomsBase, AtomsCalculators and Unitful. Every code block runs as written; copy them into
 a Julia REPL one after another.
 
 ## Load a model
 
 A model is loaded once with [`DeepPotential`](@ref), from a `.dp` or `.pb` file. Here we
-use a small model that comes with DeepMDMolly's tests: an `se_e2_a` model trained on a
+use a small model that comes with DeepMD's tests: an `se_e2_a` model trained on a
 liquid mixture of argon and krypton atoms. To use your own model, replace `model_file`
 with the path to its file.
 
 ```@example tutorial
-using DeepMDMolly
+using DeepMD
 
-model_file = pkgdir(DeepMDMolly, "test", "fixtures", "models", "lj_binary.dp")
+model_file = pkgdir(DeepMD, "test", "fixtures", "models", "lj_binary.dp")
 pot = DeepPotential(model_file)
 ```
 
@@ -57,11 +57,11 @@ sys = periodic_system(atoms, box)
 infinitely, so atoms near one face interact with the images of atoms near the opposite
 face. This is how bulk liquids and solids are simulated.
 
-Positions carry units (`u"Å"`). Any length unit works; DeepMDMolly converts as needed.
+Positions carry units (`u"Å"`). Any length unit works; DeepMD converts as needed.
 
 ## Energy, forces and virial
 
-DeepMDMolly implements the
+DeepMD implements the
 [AtomsCalculators](https://github.com/JuliaMolSim/AtomsCalculators.jl) interface, so the
 potential is used through its functions. The potential energy of the structure:
 
@@ -116,7 +116,7 @@ end
 ```
 
 `isolated_system` makes a nonperiodic structure, such as a molecule or cluster in vacuum.
-DeepMDMolly handles fully periodic and fully nonperiodic structures; a structure periodic
+DeepMD handles fully periodic and fully nonperiodic structures; a structure periodic
 in only some directions (a slab) must be made periodic in all three, with enough vacuum
 between the images.
 

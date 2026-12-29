@@ -436,13 +436,6 @@ function layer_chunks(nat, values; target_bytes=2^22)
 end
 layer_chunks(nat, values, x::AbstractArray) = layer_chunks(nat, values; target_bytes=on_device(x) ? 2^28 : 2^22)
 
-"""
-    foreach_chunk(f, chunks, x)
-
-`f(atoms)` for each chunk of atoms: on all threads for CPU arrays `x` (with BLAS on one
-thread and one [`Workspace`](@ref) reused across the chunks of each worker task), one
-after the other on devices, which run each chunk in parallel.
-"""
 function chunk_worker(f, chunks, next::Threads.Atomic{Int})
     ws = Workspace()
     n = length(chunks)
@@ -454,6 +447,13 @@ function chunk_worker(f, chunks, next::Threads.Atomic{Int})
     return nothing
 end
 
+"""
+    foreach_chunk(f, chunks, x)
+
+`f(atoms)` for each chunk of atoms: on all threads for CPU arrays `x` (with BLAS on one
+thread and one [`Workspace`](@ref) reused across the chunks of each worker task), one
+after the other on devices, which run each chunk in parallel.
+"""
 function foreach_chunk(f, chunks, x::AbstractArray)
     if on_device(x)
         foreach(f, chunks)

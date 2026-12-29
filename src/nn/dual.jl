@@ -4,7 +4,7 @@ const CPUFloat = Union{Float32, Float64}
 
 # Training differentiates the energy with respect to the parameters at dual-number
 # displacements, whose one partial carries the force and virial residuals (see
-# DeepMDMollyTraining's `frame_gradient`). Julia multiplies matrices of dual numbers with
+# DeepMDTraining's `frame_gradient`). Julia multiplies matrices of dual numbers with
 # generic loops; `mm` and `bmm` instead make each product BLAS calls on real arrays: the
 # dual arrays' memory read with the value and partial of each element in adjacent rows,
 # or their values and partials copied apart.
@@ -158,7 +158,7 @@ end
 `A * B`: BLAS calls on real arrays when either holds dual numbers, and for CPU arrays a
 result from the active [`Workspace`](@ref), unless `fresh`.
 """
-mm(A, B; fresh::Bool=false) = product(*, fresh ? DeepMDMolly.fresh : buffer, A, B)
+mm(A, B; fresh::Bool=false) = product(*, fresh ? DeepMD.fresh : buffer, A, B)
 
 """`batched_mul(A, B)`, computed like [`mm`](@ref)."""
-bmm(A, B; fresh::Bool=false) = product(batched_mul, fresh ? DeepMDMolly.fresh : buffer, A, B)
+bmm(A, B; fresh::Bool=false) = product(batched_mul, fresh ? DeepMD.fresh : buffer, A, B)

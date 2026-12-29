@@ -1,8 +1,8 @@
-# Native training for DeepMDMolly
+# Native training for DeepMD
 
 ## Package decision
 
-Build `DeepMDMollyTraining.jl` in `lib/DeepMDMollyTraining/`, with its own project, tests and dependency on DeepMDMolly. Start with fine-tuning a standard, uncompressed `se_e2_a` energy model on CPU. Follow with initialization from a Julia model specification. Keep model mathematics, model serialization and inference in the parent. This lets the two packages evolve in the same pull request while users of Molly or AtomsCalculators can install the evaluator alone.
+Build `DeepMDTraining.jl` in `lib/DeepMDTraining/`, with its own project, tests and dependency on DeepMD. Start with fine-tuning a standard, uncompressed `se_e2_a` energy model on CPU. Follow with initialization from a Julia model specification. Keep model mathematics, model serialization and inference in the parent. This lets the two packages evolve in the same pull request while users of Molly or AtomsCalculators can install the evaluator alone.
 
 | Organization | Cost and benefit | When to choose it |
 |---|---|---|
@@ -51,7 +51,7 @@ The repository's CPU Float64 experiment used a 5,921-parameter toy model on 128 
 The following illustrates the proposed companion API.
 
 ```julia
-using DeepMDMolly, DeepMDMollyTraining, Optimisers, Random
+using DeepMD, DeepMDTraining, Optimisers, Random
 
 train = DeepMDDataset("data/train")
 valid = DeepMDDataset("data/valid")
@@ -79,7 +79,7 @@ test suite. All 344 assertions passed locally on Julia 1.13.1, including the
 absent-species case. Derivation, research references and coverage details are in
 [the gradient validation report](TRAINING_GRADIENTS.md).
 
-Steps 2–4 are implemented in [DeepMDMollyTraining](../lib/DeepMDMollyTraining/README.md).
+Steps 2–4 are implemented in [DeepMDTraining](../lib/DeepMDTraining/README.md).
 The companion owns CPU fine-tuning, indexed NPY datasets, versioned checkpoints,
 trained-model export and seeded scratch initialization. Local validation passed
 86 assertions through Pkg.test, including exact interrupted/resumed optimization
@@ -126,12 +126,12 @@ baseline that preceded the schedules is kept in the same report.
 [Ar/Kr training benchmark](TRAINING_BENCHMARK.md)
 
 The 192-atom liquid water benchmark (`examples/water/se_e2_a`, 320 train / 80
-validation frames, 50,000 updates, seeds 1–2) is also complete: DeepMDMolly
+validation frames, 50,000 updates, seeds 1–2) is also complete: DeepMD
 reaches `6.59e-4 ± 0.38e-4` eV/atom energy and `6.68e-2 ± 0.28e-2` eV/Å force
 RMSE against deepmd-kit 3.0.1's `6.47e-4 ± 0.25e-4` eV/atom and
 `6.83e-2 ± 0.02e-2` eV/Å (exported `.dp` models match deepmd-kit to `1e-15`).
 In a clean paired 1,500-update run on one Xeon E5-2640 v4 core at `bf88782`,
-DeepMDMolly runs at `0.3921 s/update` (`2.55 updates/s`, `24.0 s` first update,
+DeepMD runs at `0.3921 s/update` (`2.55 updates/s`, `24.0 s` first update,
 `2.18 GiB` peak RSS, `698 s` total wall time) against deepmd-kit 3.0.1's
 `0.4652 s/update` (`2.15 updates/s`, `1.03 GiB` peak RSS, `733 s` total wall time).
 [Water training benchmark](WATER_TRAINING_BENCHMARK.md)

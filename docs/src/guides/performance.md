@@ -2,7 +2,7 @@
 
 ## Threads
 
-DeepMDMolly splits the atoms into chunks and evaluates them in parallel on Julia's
+DeepMD splits the atoms into chunks and evaluates them in parallel on Julia's
 threads (for the message-passing models DPA-2 and DPA-3, one layer at a time). Julia uses
 one thread unless started with more:
 
@@ -38,7 +38,7 @@ pot = DeepPotential("model.dp"; skin=0)     # search on every call
 ```
 
 A barostat that changes the box at every step makes the potential search on every step.
-`DeepMDMolly.neighbor_rebuilds(pot)` counts the searches so far.
+`DeepMD.neighbor_rebuilds(pot)` counts the searches so far.
 
 ## GPUs
 
@@ -56,7 +56,7 @@ GPU, and the forces and virial are summed on the CPU. Tabulated (compressed) net
 pair tables and ZBL weights run on the CPU. Consumer GPUs are much slower in double
 precision, so use `precision=Float32` there; displacements are still computed from
 double-precision positions, so single precision costs no accuracy far from the origin.
-DeepMDMolly has no CUDA dependency of its own; only CUDA.jl has been tested.
+DeepMD has no CUDA dependency of its own; only CUDA.jl has been tested.
 
 ## Compressed models
 
@@ -74,7 +74,7 @@ faster.
 On deepmd-kit's `se_e2_a` water example, one evaluation of energy, forces and virial
 (including the neighbor search) takes, on a 6-core laptop CPU:
 
-| Model | Atoms | DeepMDMolly, 6 threads | deepmd-kit (Python, TensorFlow), best setting |
+| Model | Atoms | DeepMD, 6 threads | deepmd-kit (Python, TensorFlow), best setting |
 |:------|------:|-----------------------:|---------------------------------------------:|
 | plain | 192 | 112 ms | 77 ms |
 | plain | 1536 | 576 ms | 821 ms |
@@ -83,9 +83,9 @@ On deepmd-kit's `se_e2_a` water example, one evaluation of energy, forces and vi
 | compressed | 1536 | 137 ms | 266 ms |
 | compressed | 12288 | 0.93 s | 3.0 s |
 
-DeepMDMolly is faster from about 1500 atoms with the plain model, and at every size with
+DeepMD is faster from about 1500 atoms with the plain model, and at every size with
 the compressed one. The
-[benchmark's README](https://github.com/rashidrafeek/DeepMDMolly.jl/blob/main/dev/benchmarks/water/README.md)
+[benchmark's README](https://github.com/rashidrafeek/DeepMD.jl/blob/main/dev/benchmarks/water/README.md)
 has the full comparison and a script that repeats it.
 
 DPA-1's attention layers cost more: the small `dpa1` test model (54 neighbor slots, two
@@ -112,7 +112,7 @@ on 6 threads, about 1.6 times faster than deepmd-kit 3.2's PyTorch backend.
 
 ## Derivatives
 
-Forces and virials are derivatives of the energy. DeepMDMolly computes them with
+Forces and virials are derivatives of the energy. DeepMD computes them with
 hand-written derivatives of each part of the model (the default, `backend=nothing`),
 which is fast and needs no automatic differentiation (AD) package.
 
@@ -120,14 +120,14 @@ Any [DifferentiationInterface](https://github.com/JuliaDiff/DifferentiationInter
 backend can be used instead, which is mostly useful for testing:
 
 ```julia
-using Zygote             # loads DeepMDMolly's Zygote extension
+using Zygote             # loads DeepMD's Zygote extension
 using ADTypes: AutoZygote
 pot = DeepPotential("model.dp"; backend=AutoZygote())
 ```
 
 Known issues:
 
-- On Julia 1.13, Zygote fails on DeepMDMolly's code once Molly is loaded. Keep the
+- On Julia 1.13, Zygote fails on DeepMD's code once Molly is loaded. Keep the
   default backend with Molly.
 - Enzyme needs runtime activity:
   `backend=AutoEnzyme(; mode=Enzyme.set_runtime_activity(Enzyme.Reverse))`.
@@ -135,15 +135,15 @@ Known issues:
 ## The first call
 
 Julia compiles code the first time it runs, so the first evaluation of a model takes
-longer than the following ones. DeepMDMolly precompiles its common paths when it is
+longer than the following ones. DeepMD precompiles its common paths when it is
 installed, which keeps this delay short.
 
 Most of the precompilation time (about two minutes) and cache size goes to DPA-2 and
 DPA-3. If you don't use them, skip their part and restart Julia:
 
 ```julia
-using Preferences, DeepMDMolly
-set_preferences!(DeepMDMolly, "precompile_message_passing" => false)
+using Preferences, DeepMD
+set_preferences!(DeepMD, "precompile_message_passing" => false)
 ```
 
 Precompilation then takes about 50 s, and a DPA-2 or DPA-3 model's first call compiles

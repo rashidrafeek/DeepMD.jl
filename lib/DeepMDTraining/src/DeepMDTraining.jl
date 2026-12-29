@@ -1,6 +1,6 @@
-module DeepMDMollyTraining
+module DeepMDTraining
 
-using DeepMDMolly, LinearAlgebra, Random
+using DeepMD, LinearAlgebra, Random
 import ForwardDiff, Zygote, Optimisers, HDF5, NPZ, Serialization, SHA
 
 export TrainingFrame, EFLoss, ExponentialDecay, warmstart, fit, loss_and_gradient, metrics

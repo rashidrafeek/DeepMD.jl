@@ -5,7 +5,7 @@
 # Every fixture and TensorFlow model on the GPU in double precision against deepmd-kit's
 # references, as on the CPU, and the fixture models in single precision.
 using CUDA
-using DeepMDMolly
+using DeepMD
 using Test
 
 include(joinpath(@__DIR__, "..", "helpers.jl"))

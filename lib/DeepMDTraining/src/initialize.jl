@@ -32,7 +32,7 @@ struct SeE2ASpec
             throw(ArgumentError("network widths must be positive"))
         0 < axis_neuron <= last(embedding) || throw(ArgumentError("axis_neuron exceeds embedding"))
         act = String(activation)
-        DeepMDMolly.activation_function(act)
+        DeepMD.activation_function(act)
         isfinite(std_floor) && std_floor > 0 || throw(ArgumentError("invalid std_floor"))
         precision in (Float32, Float64) || throw(ArgumentError("precision must be Float32 or Float64"))
         new(String.(type_map), rcut, rcut_smth, collect(sel), collect(embedding),
@@ -44,15 +44,15 @@ end
 function network_tree(rng, input, widths, spec; fitting=false)
     outputs = fitting ? [widths; 1] : widths
     resnet_dt = fitting ? spec.fitting_resnet_dt : spec.resnet_dt
-    act = DeepMDMolly.activation_function(spec.activation)
+    act = DeepMD.activation_function(spec.activation)
     layers = Any[]
     ni = input
     for (k, no) in enumerate(outputs)
         final = fitting && k == length(outputs)
         timestep = !final && resnet_dt && no in (ni, 2ni)
-        layer = DeepMDMolly.DPLayer(ni, no, final ? identity : act;
+        layer = DeepMD.DPLayer(ni, no, final ? identity : act;
                                    use_timestep=timestep, resnet=!final)
-        p = DeepMDMolly.LuxCore.initialparameters(rng, layer)
+        p = DeepMD.LuxCore.initialparameters(rng, layer)
         T = spec.precision
         push!(layers, Dict{String, Any}("@class"=>"Layer", "@version"=>2,
             "activation_function"=>final ? "none" : spec.activation, "resnet"=>!final,
@@ -112,11 +112,11 @@ function scratch_tree(spec, rng)
         "fitting_net"=>Dict{String, Any}("neuron"=>copy(spec.fitting),
             "resnet_dt"=>spec.fitting_resnet_dt, "activation_function"=>spec.activation,
             "precision"=>lowercase(string(T))))
-    Dict{String, Any}("model"=>model, "model_def_script"=>config, "backend"=>"DeepMDMollyTraining")
+    Dict{String, Any}("model"=>model, "model_def_script"=>config, "backend"=>"DeepMDTraining")
 end
 
 function neighbor_stats(frame, spec)
-    x, candidates = DeepMDMolly.current_neighbors!(DeepMDMolly.NeighborCache(),
+    x, candidates = DeepMD.current_neighbors!(DeepMD.NeighborCache(),
         frame.coords, frame.cell, spec.rcut, 0.0)
     counts = zeros(Int, length(spec.type_map), length(frame.types))
     min_dist = Inf
@@ -151,10 +151,10 @@ function initialize(spec::SeE2ASpec, data; rng=Xoshiro(0), energy_offsets=nothin
     d = run.model.descriptor
     for frame in data
         maximum(frame.types) <= nt || throw(ArgumentError("unknown atom type"))
-        prepared = DeepMDMolly.prepare_frame(run.model, run.ps, run.st,
+        prepared = DeepMD.prepare_frame(run.model, run.ps, run.st,
             frame.coords, frame.cell, frame.types)
         nb, ctx = prepared.neighbors, prepared.context
-        R = DeepMDMolly.env_matrix(nb.D, nb.mask, d.rcut_smth, d.rcut)
+        R = DeepMD.env_matrix(nb.D, nb.mask, d.rcut_smth, d.rcut)
         for t in 1:nt
             r = Float64.(R[1, :, ctx.ranges[t]])
             a = Float64.(R[2:4, :, ctx.ranges[t]])

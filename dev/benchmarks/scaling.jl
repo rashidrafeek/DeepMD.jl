@@ -2,7 +2,7 @@
 # of a fixture structure. Run with threads to see the parallel speedup, e.g.
 #   julia --project=../.. -t 6 scaling.jl [model] [structure]
 
-using DeepMDMolly, HDF5, LinearAlgebra, Printf, Statistics
+using DeepMD, HDF5, LinearAlgebra, Printf, Statistics
 
 const FIXTURES = joinpath(@__DIR__, "..", "..", "test", "fixtures")
 

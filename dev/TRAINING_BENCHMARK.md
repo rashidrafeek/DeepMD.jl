@@ -62,15 +62,15 @@ Validation RMSE after 20,000 updates:
 
 | Split | Seed | Implementation | Energy (eV/atom) | Force (eV/Å) | Virial (eV/atom) |
 |---|---:|---|---:|---:|---:|
-| Archived 540/60 | 1 | DeepMDMolly | 2.10e-4 | 3.66e-3 | 9.48e-4 |
-| Archived 540/60 | 2 | DeepMDMolly | 2.49e-4 | 3.39e-3 | 8.44e-4 |
-| Archived 540/60 | 3 | DeepMDMolly | 2.34e-4 | 3.39e-3 | 8.99e-4 |
-| Archived 540/60 | mean ± sd | DeepMDMolly | 2.31e-4 ± 0.20e-4 | 3.48e-3 ± 0.16e-3 | 8.97e-4 ± 0.52e-4 |
+| Archived 540/60 | 1 | DeepMD | 2.10e-4 | 3.66e-3 | 9.48e-4 |
+| Archived 540/60 | 2 | DeepMD | 2.49e-4 | 3.39e-3 | 8.44e-4 |
+| Archived 540/60 | 3 | DeepMD | 2.34e-4 | 3.39e-3 | 8.99e-4 |
+| Archived 540/60 | mean ± sd | DeepMD | 2.31e-4 ± 0.20e-4 | 3.48e-3 ± 0.16e-3 | 8.97e-4 ± 0.52e-4 |
 | Archived 540/60 | 1 | deepmd-kit | 2.89e-4 | 4.37e-3 | 1.23e-3 |
 | Archived 540/60 | 2 | deepmd-kit | 1.74e-4 | 3.45e-3 | 8.45e-4 |
 | Archived 540/60 | 3 | deepmd-kit | 2.33e-4 | 2.96e-3 | 7.69e-4 |
 | Archived 540/60 | mean ± sd | deepmd-kit | 2.32e-4 ± 0.58e-4 | 3.59e-3 ± 0.71e-3 | 9.48e-4 ± 2.5e-4 |
-| Whole trajectories 500/100 | 1 | DeepMDMolly | 2.17e-4 | 4.23e-3 | 1.12e-3 |
+| Whole trajectories 500/100 | 1 | DeepMD | 2.17e-4 | 4.23e-3 | 1.12e-3 |
 | Whole trajectories 500/100 | 1 | deepmd-kit | 2.48e-4 | 4.56e-3 | 1.34e-3 |
 
 The means agree within the spread between seeds. On the whole-trajectory
@@ -101,7 +101,7 @@ split, seed 1) ran alone on an otherwise idle machine, one thread each:
 
 | Run | Steady updates/s | First update (s) | Process wall time (s) | CPU time (s) | Peak RSS (GiB) |
 |---|---:|---:|---:|---:|---:|
-| DeepMDMolly | 25 | 43.1 | 192.9 | 192.3 | 1.48 |
+| DeepMD | 25 | 43.1 | 192.9 | 192.3 | 1.48 |
 | deepmd-kit, 4 data-loader workers (default) | 36 | 0.6 | 100.1 | 117.3 | 0.56 |
 | deepmd-kit, `NUM_WORKERS=0` | 36 | 0.05 | 99.1 | 100.0 | 0.56 |
 
@@ -133,11 +133,11 @@ loss-weight schedules, and disabled embedding time steps.
 
 | Validation split | Model | Updates | Energy RMSE (eV/atom) | Force RMSE (eV/Å) | Virial RMSE (eV/atom) |
 |---|---|---:|---:|---:|---:|
-| Archived 540/60 | DeepMDMolly, initialized | 0 | 1.04400 | 0.0731638 | 0.0238584 |
-| Archived 540/60 | DeepMDMolly, trained | 2,160 | 0.000974538 | 0.00887187 | 0.00224909 |
+| Archived 540/60 | DeepMD, initialized | 0 | 1.04400 | 0.0731638 | 0.0238584 |
+| Archived 540/60 | DeepMD, trained | 2,160 | 0.000974538 | 0.00887187 | 0.00224909 |
 | Archived 540/60 | Archived deepmd-kit | 20,000 | 0.000288681 | 0.00436675 | 0.00122978 |
-| Whole trajectories 500/100 | DeepMDMolly, initialized | 0 | 1.03906 | 0.0827378 | 0.0351673 |
-| Whole trajectories 500/100 | DeepMDMolly, trained | 2,160 | 0.00112433 | 0.0105923 | 0.00329654 |
+| Whole trajectories 500/100 | DeepMD, initialized | 0 | 1.03906 | 0.0827378 | 0.0351673 |
+| Whole trajectories 500/100 | DeepMD, trained | 2,160 | 0.00112433 | 0.0105923 | 0.00329654 |
 
 Deepmd-kit 3.2.0 with PyTorch 2.12.0 independently reproduced the archived
 model's RMSE and the final RMSE of both Julia-exported models on their
@@ -199,7 +199,7 @@ and the next call faults back in.
 
 The same derivatives now take their temporary arrays (layer activations and
 their gradients, products, slices of the environment matrix) from a
-`DeepMDMolly.Workspace` when one is active. An evaluation's `k`th request gets
+`DeepMD.Workspace` when one is active. An evaluation's `k`th request gets
 the array of the previous evaluation's `k`th request if its type and size match.
 Training keeps one workspace per task for each kind of pass, so frames of one
 size allocate the same arrays every update. Results (forces, parameter
@@ -227,8 +227,8 @@ its recipe and data are the same, and the generated datasets are byte-identical.
 
 | Run | Steady updates/s | First update (s) | Process wall time (s) | Peak RSS (GiB) |
 |---|---:|---:|---:|---:|
-| DeepMDMolly before these changes (`aa87b68`) | 19.7 | 55.8 | 235.6 | 1.60 |
-| DeepMDMolly with both changes (`4244918`) | 51.4 | 28.6 | 113.7 | 1.33 |
+| DeepMD before these changes (`aa87b68`) | 19.7 | 55.8 | 235.6 | 1.60 |
+| DeepMD with both changes (`4244918`) | 51.4 | 28.6 | 113.7 | 1.33 |
 | deepmd-kit, `NUM_WORKERS=0` | 30.9 | 0.1 | 106.0 | 0.60 |
 | deepmd-kit, default data-loader workers on the same core | 27.2 | 0.8 | 120.0 | 0.60 |
 | deepmd-kit on the GTX 1070 Ti | 24.1 | 2.0 | 138.9 | 1.28 |
@@ -257,7 +257,7 @@ force terms' parameter gradient and its input:
   parameter's type. For `Float64` parameters with dual-number tangents, that copies
   the tangents element by element: about a fifth of the pass. Training now chains the
   descriptor's and fitting's derivatives directly
-  (`DeepMDMolly.model_parameter_pullback`), as `model_pullback` does for forces, and
+  (`DeepMD.model_parameter_pullback`), as `model_pullback` does for forces, and
   falls back to Zygote for models without it.
 - **Real-by-dual products.** These multiplied a real form of the real factor that
   doubles the arithmetic. For large real factors (the fitting layers), the product
@@ -330,7 +330,7 @@ Run from the repository root with NumPy and the companion project installed.
 The recorded environment used Julia 1.13.1, NumPy 2.5.3, Optimisers 0.4.11,
 Zygote 0.7.18 and ForwardDiff 1.5.0. Both timed runs used one Julia thread
 and one OpenBLAS thread on an AMD Ryzen 5 5625U under WSL.
-[Companion project setup](../lib/DeepMDMollyTraining/README.md)
+[Companion project setup](../lib/DeepMDTraining/README.md)
 
 ```sh
 work=test/fixtures/lj/data/native_benchmark
@@ -341,7 +341,7 @@ export OPENBLAS_NUM_THREADS=1
 for split in reference trajectory; do
     mkdir -p "$work/$split"
     /usr/bin/time -o "$work/$split/resources.txt" -f 'elapsed_seconds=%e\npeak_rss_kib=%M' \
-        julia --startup-file=no --threads=1 --project=lib/DeepMDMollyTraining \
+        julia --startup-file=no --threads=1 --project=lib/DeepMDTraining \
         dev/benchmarks/training_lj.jl "$work/datasets" "$split" 2160 "$work/$split" \
         2>&1 | tee "$work/$split/run.log"
 done
@@ -356,13 +356,13 @@ deepmd-kit. It then scores the deepmd-kit checkpoints:
 export OMP_NUM_THREADS=1 DP_INTRA_OP_PARALLELISM_THREADS=1 DP_INTER_OP_PARALLELISM_THREADS=1
 for seed in 1 2 3; do
     out=$work/recipe/julia/reference/seed$seed
-    julia --startup-file=no --threads=1 --project=lib/DeepMDMollyTraining \
+    julia --startup-file=no --threads=1 --project=lib/DeepMDTraining \
         dev/benchmarks/training_lj.jl "$work/datasets" reference 20000 "$out" deepmd $seed
     run=$work/recipe/deepmd/reference/seed$seed
     python dev/benchmarks/training_lj_deepmd.py config "$work/datasets" 20000 $seed "$run"
     (cd "$run" && dp --pt train input.json)
     python dev/benchmarks/training_lj_deepmd.py convert "$run"
-    julia --startup-file=no --project=lib/DeepMDMollyTraining \
+    julia --startup-file=no --project=lib/DeepMDTraining \
         dev/benchmarks/training_lj_score.jl "$work/datasets" "$run"
 done
 ```

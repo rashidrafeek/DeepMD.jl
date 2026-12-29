@@ -1,7 +1,7 @@
-# DeepMDMollyTraining
+# DeepMDTraining
 
 CPU Float64 and Float32 training of standard, uncompressed se_e2_a energy potentials.
-The companion package uses DeepMDMolly's energy model and geometry conventions.
+The companion package uses DeepMD's energy model and geometry conventions.
 
 From this directory, link the checkout and install dependencies.
 
@@ -14,7 +14,7 @@ Pkg.test()
 ```
 
 ```julia
-using DeepMDMollyTraining, DeepMDMolly, Optimisers, Random
+using DeepMDTraining, DeepMD, Optimisers, Random
 
 initial = warmstart("model.dp")
 frame = TrainingFrame(coords, cell, types; energy, forces, virial)
@@ -140,7 +140,7 @@ initial = initialize(spec, train; rng=Xoshiro(42))
 run = fit(initial, train; steps=100, optimizer=Adam(1e-4))
 ```
 
-Network initialization reuses DeepMDMolly's layer initializer. Statistics
+Network initialization reuses DeepMD's layer initializer. Statistics
 include padded zero slots and pool across neighbor slots by center species.
 Radial means and standard deviations are computed from those values.
 Angular means are zero and xyz share a pooled standard deviation.
@@ -159,7 +159,7 @@ are saved in `run.tree["training_initialization"]`.
 `fitting_resnet_dt` (default: the same) in the fitting networks, like
 deepmd-kit's `descriptor.resnet_dt` and `fitting_net.resnet_dt`.
 `activation` chooses the hidden-layer activation (default `"tanh"`, any name
-supported by DeepMDMolly such as `"gelu"` or `"silu"`).
+supported by DeepMD such as `"gelu"` or `"silu"`).
 `initialize` also records the closest training neighbor distance in `run.tree["min_nbor_dist"]`
 so exported models can be compressed directly with `compress(read_dp("fitted.dp"))`.
 
@@ -177,12 +177,12 @@ fresh-process inference, seeded scratch initialization, rank deficiency,
 truncation, Float32 parameter preservation, learning-rate and loss-weight
 schedules, deepmd-kit's loss normalization and restart across a decay step.
 
-Set `DEEPMDMOLLY_TRAINING_PYTHON` to a Python executable with deepmd-kit and
+Set `DEEPMD_TRAINING_PYTHON` to a Python executable with deepmd-kit and
 PyTorch to additionally test exported E/F/W, scratch normalization, the
 learning-rate schedule and the loss value against that independent implementation. For example, in a shell:
 
 ```sh
-DEEPMDMOLLY_TRAINING_PYTHON=/path/to/python julia --project=. test/runtests.jl
+DEEPMD_TRAINING_PYTHON=/path/to/python julia --project=. test/runtests.jl
 ```
 
 The implementation follows Optimisers' explicit state/parameter update API

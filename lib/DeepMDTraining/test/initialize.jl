@@ -108,11 +108,11 @@
         @test reloaded.ps == converted.ps
         # Restore the scratch model for the independent Float64 comparison.
         save_model(path, a)
-        if haskey(ENV, "DEEPMDMOLLY_TRAINING_PYTHON")
+        if haskey(ENV, "DEEPMD_TRAINING_PYTHON")
             input, output = joinpath(dir, "input.npz"), joinpath(dir, "output.npz")
             NPZ.npzwrite(input, Dict("coord"=>reshape(vec(x), 1, :), "types"=>f.types .- 1,
                                      "statistics"=>[1]))
-            python = ENV["DEEPMDMOLLY_TRAINING_PYTHON"]
+            python = ENV["DEEPMD_TRAINING_PYTHON"]
             run(`$python $(joinpath(@__DIR__, "compare_deepmd.py")) $path $input $output`)
             ref = NPZ.npzread(output)
             @test pred.energy ≈ only(ref["energy"]) atol=1e-10

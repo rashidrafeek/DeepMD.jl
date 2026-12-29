@@ -1,4 +1,4 @@
-# Run under lib/DeepMDMollyTraining's project with Julia and BLAS threads set to 1.
+# Run under lib/DeepMDTraining's project with Julia and BLAS threads set to 1.
 # Args: data root, split (reference or trajectory), update count, output directory,
 # then optionally the recipe and a seed.
 #   constant (default): Adam 1e-3, weights 1/1/0.1, validation at epoch boundaries.
@@ -6,7 +6,7 @@
 #     updates, prefactors 0.02->2, 1000->1, 0.02->1, deepmd-kit's 1/N normalization,
 #     no embedding time steps), validation every 1000 updates.
 # Weights use Xoshiro(seed) and shuffling Xoshiro(seed + 1); the default seed is 42.
-using DeepMDMolly, DeepMDMollyTraining, LinearAlgebra, Optimisers, Random
+using DeepMD, DeepMDTraining, LinearAlgebra, Optimisers, Random
 
 4 <= length(ARGS) <= 6 ||
     error("usage: training_lj.jl DATA_ROOT reference|trajectory STEPS OUTPUT_DIR [constant|deepmd [SEED]]")

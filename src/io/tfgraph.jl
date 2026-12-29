@@ -196,13 +196,13 @@ An uncompressed se_e2_a model's tree can be saved with [`write_dp`](@ref) and us
 deepmd-kit. As a `.dp` file, its neighbors are selected as deepmd-kit's other backends
 select them (see [`NeighborSpec`](@ref)), which differs from TensorFlow for atoms with
 more neighbors of one type than `sel` allows. A compressed model's tree holds the tables
-in a form only DeepMDMolly reads.
+in a form only DeepMD reads.
 So does an se_atten model's: TensorFlow's se_atten differs slightly from deepmd-kit's
 other backends (it gives empty neighbor slots a zero type embedding, and floors squared
 norms at 1e-12 when normalizing), which the tree marks with `"tensorflow" => true`. So
 does the tree of a model whose `sel` was changed after training (`dp train
 --init-frz-model` with another `sel`): it keeps the `original_sel` that deepmd-kit still
-divides the descriptor by. Also DeepMDMolly's own: the trees of se_e2_r models with one
+divides the descriptor by. Also DeepMD's own: the trees of se_e2_r models with one
 network per pair of types (`type_one_side = false`), which deepmd-kit's PyTorch backend
 evaluates differently (it has one network per neighbor type only), and of DP+ZBL models, whose pair table
 takes the descriptor's neighbors, selected per type.

@@ -5,26 +5,26 @@ using ADTypes: AutoForwardDiff
 
 @testset "TensorFlow models: $name" for name in TF_MODELS
     pot = DeepPotential(tf_model_path(name))
-    @test DeepMDMolly.type_map(pot) == ["Ar", "Kr"]
+    @test DeepMD.type_map(pot) == ["Ar", "Kr"]
     model = pot.model
     if endswith(name, "_zbl")
-        @test model isa DeepMDMolly.LinearModel
-        @test model.models[2] isa DeepMDMolly.PairTabModel
+        @test model isa DeepMD.LinearModel
+        @test model.models[2] isa DeepMD.PairTabModel
         # The pair table takes the descriptor's neighbors.
-        @test allequal(DeepMDMolly.neighbor_specs(model))
+        @test allequal(DeepMD.neighbor_specs(model))
     elseif startswith(name, "se_atten")
-        @test model.descriptor isa DeepMDMolly.DescrptDPA1
+        @test model.descriptor isa DeepMD.DescrptDPA1
         @test model.descriptor.zero_padding
     elseif startswith(name, "hybrid")
-        @test model.descriptor isa DeepMDMolly.DescrptHybrid
+        @test model.descriptor isa DeepMD.DescrptHybrid
         # Each descriptor has its own list.
-        @test [spec.rcut for spec in DeepMDMolly.neighbor_specs(model)] == [6.0, 4.0]
-        @test all(spec -> spec.per_type, DeepMDMolly.neighbor_specs(model))
+        @test [spec.rcut for spec in DeepMD.neighbor_specs(model)] == [6.0, 4.0]
+        @test all(spec -> spec.per_type, DeepMD.neighbor_specs(model))
     else
         compressed = endswith(name, "compressed")
-        @test eltype(model.descriptor.embeddings) <: (compressed ? DeepMDMolly.TabulatedNet : DeepMDMolly.DPNet)
+        @test eltype(model.descriptor.embeddings) <: (compressed ? DeepMD.TabulatedNet : DeepMD.DPNet)
         # In crowded, TensorFlow's neighbor selection by type matters.
-        @test only(DeepMDMolly.neighbor_specs(model)).per_type
+        @test only(DeepMD.neighbor_specs(model)).per_type
     end
     # cluster, lj_frame and close_pair have a pair within 0.005 Å of the cutoff. There the
     # switch function's usual form keeps only about half its digits; this package evaluates
@@ -92,7 +92,7 @@ end
         converted = DeepPotential(path)
         @test evaluate(x, cell, types, converted).forces ≈ tf_reference(name, "lj_frame").forces atol = 1e-10
         # As a .dp file, the model selects neighbors as deepmd-kit's other backends do.
-        @test !only(DeepMDMolly.neighbor_specs(converted.model)).per_type
+        @test !only(DeepMD.neighbor_specs(converted.model)).per_type
     end
     # Compression changes the model only by the tables' interpolation error.
     plain = evaluate(x, cell, types, DeepPotential(tf_model_path("se_e2_a_tf")))
@@ -108,8 +108,8 @@ end
     zbl_tree = read_pb(tf_model_path("se_e2_a_tf_zbl"))
     zbl_dp = write_dp(joinpath(mktempdir(), "se_e2_a_tf_zbl.dp"), zbl_tree)
     for pot in (DeepPotential(zbl_tree), DeepPotential(zbl_dp))
-        @test all(spec -> spec.per_type, DeepMDMolly.neighbor_specs(pot.model))
-        @test allequal(DeepMDMolly.neighbor_specs(pot.model))
+        @test all(spec -> spec.per_type, DeepMD.neighbor_specs(pot.model))
+        @test allequal(DeepMD.neighbor_specs(pot.model))
         r = evaluate(crowded.x, crowded.cell, crowded.types, pot; atomic=true)
         @test r.energy ≈ ref_zbl.energy atol = 1e-12
         @test r.forces ≈ ref_zbl.forces atol = 1e-12
@@ -118,12 +118,12 @@ end
 
 # With tot_ener_zero, deepmd-kit subtracts the mean atomic energy; this is not supported.
 @testset "TensorFlow models: tot_ener_zero" begin
-    g = DeepMDMolly.TFGraph(tf_model_path("se_e2_a_tf"))
-    script = DeepMDMolly.constant(g, "train_attr/training_script")
-    model = DeepMDMolly.JSON.parse(script; dicttype=Dict{String, Any})["model"]
-    @test DeepMDMolly.tf_model_tree(g, model) isa Dict
+    g = DeepMD.TFGraph(tf_model_path("se_e2_a_tf"))
+    script = DeepMD.constant(g, "train_attr/training_script")
+    model = DeepMD.JSON.parse(script; dicttype=Dict{String, Any})["model"]
+    @test DeepMD.tf_model_tree(g, model) isa Dict
     model["fitting_net"]["tot_ener_zero"] = true
-    @test_throws "tot_ener_zero" DeepMDMolly.tf_model_tree(g, model)
+    @test_throws "tot_ener_zero" DeepMD.tf_model_tree(g, model)
 end
 
 # TensorFlow's se_atten gives empty neighbor slots a zero type embedding, so unlike DPA-1
@@ -148,9 +148,9 @@ end
     # that the hand-written one, in factored form, keeps.
     for config in tf_configs()
         (; x, cell, types) = tf_config(config)
-        nb, order, ctx = DeepMDMolly.prepare(pot, x, cell, types)
-        e, back = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
-        Gz = only(Zygote.gradient(D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
+        nb, order, ctx = DeepMD.prepare(pot, x, cell, types)
+        e, back = DeepMD.model_pullback(model, nb.D, ctx, ps, st)
+        Gz = only(Zygote.gradient(D -> DeepMD.total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
         @test back(ones(length(e))) ≈ Gz rtol = 1e-11
     end
 end
@@ -206,17 +206,17 @@ end
 @testset "compressed models: fused contraction" begin
     net = first(DeepPotential(tf_model_path("se_e2_a_tf_compressed")).model.descriptor.embeddings)
     rng = Xoshiro(7)
-    ng, nslot, nat = DeepMDMolly.out_dims(net), 12, 5
+    ng, nslot, nat = DeepMD.out_dims(net), 12, 5
     R = randn(rng, 4, nslot, nat)
     R[1, :, :] = reshape(shuffle(rng, range(net.lower - 0.5, net.xmax + 0.5; length=nslot * nat)), nslot, nat)
-    unfused(R) = NNlib.batched_mul(reshape(DeepMDMolly.tabulate(net, reshape(R[1:1, :, :], 1, :)), ng, nslot, nat),
+    unfused(R) = NNlib.batched_mul(reshape(DeepMD.tabulate(net, reshape(R[1:1, :, :], 1, :)), ng, nslot, nat),
                                    NNlib.batched_transpose(R))
-    @test DeepMDMolly.tabulated_contract(net, R) ≈ unfused(R)
+    @test DeepMD.tabulated_contract(net, R) ≈ unfused(R)
     ΔT = randn(rng, ng, 4, nat)
     ΔR = only(Zygote.gradient(R -> sum(ΔT .* unfused(R)), R))
-    @test DeepMDMolly.tabulated_contract_pullback(net, R, ΔT) ≈ ΔR
-    @test only(Zygote.gradient(R -> sum(ΔT .* DeepMDMolly.tabulated_contract(net, R)), R)) ≈ ΔR
+    @test DeepMD.tabulated_contract_pullback(net, R, ΔT) ≈ ΔR
+    @test only(Zygote.gradient(R -> sum(ΔT .* DeepMD.tabulated_contract(net, R)), R)) ≈ ΔR
     # Slots with a zero mask are skipped.
     mask = rand(rng, (0.0, 1.0), nslot, nat)
-    @test DeepMDMolly.tabulated_contract_pullback(net, R, ΔT, mask) ≈ ΔR .* reshape(mask, 1, nslot, nat)
+    @test DeepMD.tabulated_contract_pullback(net, R, ΔT, mask) ≈ ΔR .* reshape(mask, 1, nslot, nat)
 end

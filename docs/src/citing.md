@@ -1,6 +1,6 @@
 # Citing
 
-DeepMDMolly evaluates models developed and trained with deepmd-kit. If you use it in
+DeepMD evaluates models developed and trained with deepmd-kit. If you use it in
 published work, please cite the papers that
 [deepmd-kit's credits](https://deepmd.rtfd.io/credits/)
 ask for: deepmd-kit itself, and the papers of the descriptor your model uses.

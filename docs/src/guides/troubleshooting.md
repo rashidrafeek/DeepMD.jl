@@ -27,7 +27,7 @@ elements matching the type map".
 
 ## "DeePMD supports only fully periodic or fully nonperiodic systems"
 
-DeepMDMolly handles structures that are periodic in all three directions (bulk) or in
+DeepMD handles structures that are periodic in all three directions (bulk) or in
 none (molecules, clusters). For a surface slab, make the cell periodic in all three
 directions and leave a vacuum gap, larger than the model's cutoff, between the slab and
 its images.
@@ -41,10 +41,10 @@ input.
 
 ## "descriptor ... is not supported yet" and similar
 
-The model uses a descriptor or option that DeepMDMolly doesn't implement, such as DPA-4.
+The model uses a descriptor or option that DeepMD doesn't implement, such as DPA-4.
 The error names it. See
 [Supported models](@ref) for what is supported, and
-[DeepMD.jl](https://github.com/rashidrafeek/DeepMD.jl), which calls deepmd-kit itself, as
+[DeepMDPython.jl](https://github.com/rashidrafeek/DeepMDPython.jl), which calls deepmd-kit itself, as
 an alternative.
 
 ## "... has no training script"
@@ -103,12 +103,12 @@ are much faster. See [Performance](@ref).
 
 ## Zygote errors with Molly loaded
 
-On Julia 1.13, Zygote fails on DeepMDMolly's code once Molly is loaded. This only affects
+On Julia 1.13, Zygote fails on DeepMD's code once Molly is loaded. This only affects
 `backend=AutoZygote()`; the default backend (`backend=nothing`) works. See
 [Derivatives](@ref).
 
 ## Reporting a problem
 
 If you find a bug or a model that gives different results from deepmd-kit, please open an
-issue on [GitHub](https://github.com/rashidrafeek/DeepMDMolly.jl/issues), with the error
+issue on [GitHub](https://github.com/rashidrafeek/DeepMD.jl/issues), with the error
 message and, if you can share them, the model and structure.

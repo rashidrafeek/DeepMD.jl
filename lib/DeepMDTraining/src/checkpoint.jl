@@ -13,18 +13,18 @@ end
 
 """Export current weights and fixed state to a backend-neutral .dp model."""
 function save_model(path::AbstractString, run::TrainingRun)
-    tree = DeepMDMolly.model_tree(run.tree, run.model, run.ps, run.st)
+    tree = DeepMD.model_tree(run.tree, run.model, run.ps, run.st)
     atomic_write(p -> write_dp(p, tree), path)
 end
 
-checkpoint_versions() = (julia=string(VERSION), trainer=string(pkgversion(DeepMDMollyTraining)),
-    core=string(pkgversion(DeepMDMolly)), optimiser=string(pkgversion(Optimisers)))
+checkpoint_versions() = (julia=string(VERSION), trainer=string(pkgversion(DeepMDTraining)),
+    core=string(pkgversion(DeepMD)), optimiser=string(pkgversion(Optimisers)))
 
 """Atomically save an HDF5 checkpoint containing a versioned Julia payload.
 Resume requires the same Julia and package versions. Load trusted checkpoints only.
 """
 function save_checkpoint(path::AbstractString, run::TrainingRun)
-    tree = DeepMDMolly.model_tree(run.tree, run.model, run.ps, run.st)
+    tree = DeepMD.model_tree(run.tree, run.model, run.ps, run.st)
     precision = eltype(run.ps.fitting.nets[1][1].weight)
     payload = (; tree, precision, run.optimizer_state, run.loss, run.learning_rate, run.rng, run.step,
                run.permutation, run.cursor, run.batchsize, run.data_id, run.history)

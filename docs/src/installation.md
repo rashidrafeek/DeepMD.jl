@@ -2,7 +2,7 @@
 
 ## Install Julia
 
-DeepMDMolly needs Julia 1.10 or later. The easiest way to install and update Julia is
+DeepMD needs Julia 1.10 or later. The easiest way to install and update Julia is
 [juliaup](https://github.com/JuliaLang/juliaup):
 
 ```bash
@@ -13,14 +13,14 @@ On Windows, install juliaup from the Microsoft Store (`winget install julia -s m
 See the [Julia downloads page](https://julialang.org/downloads/) for other options.
 Start Julia by typing `julia` in a terminal.
 
-## Install DeepMDMolly
+## Install DeepMD
 
-DeepMDMolly is not yet registered in Julia's General registry, so install it from its
+DeepMD is not yet registered in Julia's General registry, so install it from its
 GitHub repository. In the Julia REPL:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/rashidrafeek/DeepMDMolly.jl")
+Pkg.add(url="https://github.com/rashidrafeek/DeepMD.jl")
 ```
 
 You will usually want a few more packages next to it:
@@ -35,9 +35,9 @@ Pkg.add("Molly")                                         # molecular dynamics
   interface for computing their energies and forces.
 - [Unitful](https://github.com/JuliaPhysics/Unitful.jl) attaches physical units to
   numbers, as in `1.5u"Å"`.
-- [Molly](https://github.com/JuliaMolSim/Molly.jl) runs molecular dynamics. DeepMDMolly's
+- [Molly](https://github.com/JuliaMolSim/Molly.jl) runs molecular dynamics. DeepMD's
   Molly support loads automatically when you load both packages (`using Molly,
-  DeepMDMolly`).
+  DeepMD`).
 
 !!! tip "Use a project environment"
     Rather than installing everything into your global environment, keep each project's
@@ -48,13 +48,13 @@ Pkg.add("Molly")                                         # molecular dynamics
 
 ## Check the installation
 
-DeepMDMolly comes with small test models. This loads one, a model of a liquid
+DeepMD comes with small test models. This loads one, a model of a liquid
 argon-krypton mixture, and evaluates it on two atoms:
 
 ```julia
-using DeepMDMolly
+using DeepMD
 
-pot = DeepPotential(pkgdir(DeepMDMolly, "test", "fixtures", "models", "lj_binary.dp"))
+pot = DeepPotential(pkgdir(DeepMD, "test", "fixtures", "models", "lj_binary.dp"))
 coords = [0.0 3.8; 0.0 0.0; 0.0 0.0]       # positions in Å, one column per atom
 evaluate(coords, nothing, [1, 2], pot)      # an Ar and a Kr atom, no periodic cell
 ```
@@ -64,12 +64,12 @@ To run the package's full test suite, which takes about 17 minutes on a laptop, 
 compiling:
 
 ```julia
-Pkg.test("DeepMDMolly")
+Pkg.test("DeepMD")
 ```
 
 ## Use several threads
 
-DeepMDMolly evaluates models in parallel on Julia's threads. Julia starts with one thread
+DeepMD evaluates models in parallel on Julia's threads. Julia starts with one thread
 unless told otherwise, so start it with `-t`:
 
 ```bash
@@ -81,10 +81,10 @@ Check with `Threads.nthreads()`. See [Performance](@ref) for more.
 
 ## Get a model
 
-DeepMDMolly evaluates models trained with
+DeepMD evaluates models trained with
 [deepmd-kit](https://github.com/deepmodeling/deepmd-kit) (for CPU training of dense
 `se_e2_a` models in Julia, see the companion
-[DeepMDMollyTraining](https://github.com/rashidrafeek/DeepMDMolly.jl/tree/main/lib/DeepMDMollyTraining)
+[DeepMDTraining](https://github.com/rashidrafeek/DeepMD.jl/tree/main/lib/DeepMDTraining)
 package). You can
 train your own with deepmd-kit, or use one trained by others (for example from
 [AIS Square](https://www.aissquare.com/)) if its descriptor is supported. deepmd-kit's

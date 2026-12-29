@@ -65,7 +65,7 @@ end
     for k in ("davg", "dstd")
         d["@variables"][k] = d["@variables"][k][:, kept, :]
     end
-    model, ps, st = DeepMDMolly.build_model(tree, Float64)
+    model, ps, st = DeepMD.build_model(tree, Float64)
     (; x, cell, types) = fixture_config("triclinic")
     @test 3 in types
     r = evaluate(x, cell, types, DeepPotential(model, ps, st); atomic=true)
@@ -187,15 +187,15 @@ end
     types = [1, 2, 2, 3, 1]
     pot = with_alpha(0.001)
     model, ps, st = pot.model, pot.ps, pot.st
-    nb, order, ctx = DeepMDMolly.prepare(pot, x, nothing, types)
+    nb, order, ctx = DeepMD.prepare(pot, x, nothing, types)
     s = model.slots[model.weight_slots]
-    w, _ = DeepMDMolly.zbl_weights_pullback(model, nb.D[:, s, :], ctx.mask[s, :])
-    @test w ≈ DeepMDMolly.zbl_weights(model, nb.D[:, s, :], ctx.mask[s, :]) rtol = rtol
+    w, _ = DeepMD.zbl_weights_pullback(model, nb.D[:, s, :], ctx.mask[s, :])
+    @test w ≈ DeepMD.zbl_weights(model, nb.D[:, s, :], ctx.mask[s, :]) rtol = rtol
     @test 0.05 < w[order.iperm[1]] < 0.95
     @test w[order.iperm[5]] == 0
-    e, back = DeepMDMolly.model_pullback(model, nb.D, ctx, ps, st)
+    e, back = DeepMD.model_pullback(model, nb.D, ctx, ps, st)
     G = back(ones(T, length(e)))
-    Gz = only(Zygote.gradient(D -> DeepMDMolly.total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
+    Gz = only(Zygote.gradient(D -> DeepMD.total_energy(D, model, ps, st, ctx), view(nb.D, :, :, :)))
     @test all(isfinite, G)
     @test G ≈ Gz rtol = T == Float32 ? 1e-3 : 1e-9
     if T == Float64
@@ -215,7 +215,7 @@ end
     coeffs = zeros(Float64, 4, 2, 1, 1)
     coeffs[4, :, 1, 1] .= [10.0, 20.0]
     coeffs[3, :, 1, 1] .= [2.0, 4.0]
-    m = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(3.0, [4], true), 1.5, 0.5, coeffs, ["A"], fill(false, 1, 1))
+    m = DeepMD.PairTabModel(DeepMD.NeighborSpec(3.0, [4], true), 1.5, 0.5, coeffs, ["A"], fill(false, 1, 1))
     st = (; out_bias=zeros(Float64, 1))
     pot = DeepPotential(m, NamedTuple(), st)
     @test_throws "below the pair table's lower bound" evaluate([0.0 1.4; 0 0; 0 0], nothing, [1, 1], pot)
@@ -236,21 +236,21 @@ end
         @test r0.energy == 0.0 && all(iszero, r0.forces)
     end
     # Float32 exact lower bound and padding above rcut.
-    m32 = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(4.1, [4], true), 0.01, 0.01,
+    m32 = DeepMD.PairTabModel(DeepMD.NeighborSpec(4.1, [4], true), 0.01, 0.01,
                                    Float32.(coeffs), ["A"], fill(false, 1, 1))
-    @test DeepMDMolly.spline_interval(m32, Float32(0.01)) == (1, 0.0f0)
-    @test_throws "below the pair table's lower bound" DeepMDMolly.spline_interval(m32, prevfloat(Float32(0.01)))
-    m32_pad = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(4.1, [4], true), 1.5, 0.5,
+    @test DeepMD.spline_interval(m32, Float32(0.01)) == (1, 0.0f0)
+    @test_throws "below the pair table's lower bound" DeepMD.spline_interval(m32, prevfloat(Float32(0.01)))
+    m32_pad = DeepMD.PairTabModel(DeepMD.NeighborSpec(4.1, [4], true), 1.5, 0.5,
                                        Float32.(coeffs), ["A"], fill(false, 1, 1))
     @test evaluate(zeros(3, 1), nothing, [1], DeepPotential(m32_pad, NamedTuple(), (; out_bias=zeros(Float32, 1)));
                    forces=false).energy == 0.0f0
     # Upper-end rounding clamps k before computing offset uu - k.
-    m_round = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(5.0, [4], true), 0.0, 0.7,
+    m_round = DeepMD.PairTabModel(DeepMD.NeighborSpec(5.0, [4], true), 0.0, 0.7,
                                        zeros(Float64, 4, 5, 1, 1), ["A"], fill(false, 1, 1))
-    @test DeepMDMolly.spline_interval(m_round, prevfloat(3.5)) == (5, 1.0)
-    m_round32 = DeepMDMolly.PairTabModel(DeepMDMolly.NeighborSpec(3.0, [4], true), 0.1, 0.7,
+    @test DeepMD.spline_interval(m_round, prevfloat(3.5)) == (5, 1.0)
+    m_round32 = DeepMD.PairTabModel(DeepMD.NeighborSpec(3.0, [4], true), 0.1, 0.7,
                                          zeros(Float32, 4, 3, 1, 1), ["A"], fill(false, 1, 1))
-    @test DeepMDMolly.spline_interval(m_round32, prevfloat(Float32(0.1 + 3 * 0.7))) == (3, 1.0f0)
+    @test DeepMD.spline_interval(m_round32, prevfloat(Float32(0.1 + 3 * 0.7))) == (3, 1.0f0)
     zbl = DeepPotential(model_path("dpa1_zbl"))
     @test_throws "below the pair table's lower bound" evaluate([0.0 0.005; 0 0; 0 0], nothing, [1, 2], zbl)
 end
@@ -263,32 +263,32 @@ end
     rmin, rmax = 0.5, 4.0
     a = big(20) / big(T(rmin))
     for r in T.(0.05:0.05:3.95)
-        w, dw = DeepMDMolly.switch_weight_and_derivative(r, rmin, rmax, true)
-        @test w == DeepMDMolly.exp_switch_weight(r, rmin, rmax)
+        w, dw = DeepMD.switch_weight_and_derivative(r, rmin, rmax, true)
+        @test w == DeepMD.exp_switch_weight(r, rmin, rmax)
         e = exp(a * (big(r) - big(T(rmin))))
         @test isfinite(dw)
         @test dw ≈ T(-a * e * exp(-e)) rtol = (T == Float32 ? 1e-3 : 1e-10) atol = 100 * floatmin(T)
     end
-    @test last(DeepMDMolly.switch_weight_and_derivative(T(2.8), rmin, rmax, true)) == 0
+    @test last(DeepMD.switch_weight_and_derivative(T(2.8), rmin, rmax, true)) == 0
     # A small rmin overflows in double precision as well.
-    @test last(DeepMDMolly.switch_weight_and_derivative(T(3.9), 0.1, rmax, true)) == 0
+    @test last(DeepMD.switch_weight_and_derivative(T(3.9), 0.1, rmax, true)) == 0
 
     # One atom with a neighbor at each distance, in a direction off the axes.
     rs = T.(0.05:0.05:3.95)
     D = reshape(T[0.48, 0.6, 0.64] .* rs', 3, :, 1)
     mask = ones(T, length(rs), 1)
     ΔR = T.(reshape(sin.(1:4length(rs)), 4, :, 1))
-    env(D) = sum(ΔR .* DeepMDMolly.env_matrix(D, mask, rmin, rmax; exp_switch=true))
-    hand = DeepMDMolly.env_matrix_pullback(ΔR, D, mask, rmin, rmax; exp_switch=true)
+    env(D) = sum(ΔR .* DeepMD.env_matrix(D, mask, rmin, rmax; exp_switch=true))
+    hand = DeepMD.env_matrix_pullback(ΔR, D, mask, rmin, rmax; exp_switch=true)
     tol = T == Float32 ? 1e-4 : 1e-12
-    for g in (only(Zygote.gradient(env, D)), DeepMDMolly.ForwardDiff.gradient(env, D))
+    for g in (only(Zygote.gradient(env, D)), DeepMD.ForwardDiff.gradient(env, D))
         @test all(isfinite, g)
         @test g ≈ hand rtol = tol
     end
     Δsw = T.(reshape(cos.(1:length(rs)), :, 1))
-    sw(D) = sum(Δsw .* DeepMDMolly.switch_weights(D, mask, rmin, rmax; exp_switch=true))
-    hand = DeepMDMolly.switch_pullback!(zero(D), Δsw, D, mask, rmin, rmax; exp_switch=true)
-    for g in (only(Zygote.gradient(sw, D)), DeepMDMolly.ForwardDiff.gradient(sw, D))
+    sw(D) = sum(Δsw .* DeepMD.switch_weights(D, mask, rmin, rmax; exp_switch=true))
+    hand = DeepMD.switch_pullback!(zero(D), Δsw, D, mask, rmin, rmax; exp_switch=true)
+    for g in (only(Zygote.gradient(sw, D)), DeepMD.ForwardDiff.gradient(sw, D))
         @test all(isfinite, g)
         @test g ≈ hand rtol = tol
     end
@@ -330,8 +330,8 @@ end
     plain = read_dp(model_path("se_e2_a"))["model"]
     with_fparam = read_dp(model_path("se_e2_a_fparam"))["model"]
     @test plain["type_map"] == with_fparam["type_map"] == tree["type_map"]
-    DeepMDMolly.build_model(merge(tree, Dict("models" => [plain, plain])), Float64)   # builds
-    @test_throws "different frame or atomic parameters" DeepMDMolly.build_model(
+    DeepMD.build_model(merge(tree, Dict("models" => [plain, plain])), Float64)   # builds
+    @test_throws "different frame or atomic parameters" DeepMD.build_model(
         merge(tree, Dict("models" => [plain, with_fparam])), Float64)
 end
 

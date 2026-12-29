@@ -2,7 +2,7 @@
 # trained model.
 
 # Molly also exports `Atom` and `total_energy`, which the earlier test files take from
-# AtomsBase and DeepMDMolly; on Julia 1.10, `using Molly` would warn about the clash.
+# AtomsBase and DeepMD; on Julia 1.10, `using Molly` would warn about the clash.
 import Molly
 using Molly: AtomData, CRescaleBarostat, CubicBoundary, Langevin, MonteCarloBarostat,
              ScalarPressureLogger, System, TotalEnergyLogger, TriclinicBoundary,
@@ -134,7 +134,7 @@ end
     KE = ustrip(u"kJ/mol", kinetic_energy(sys))
     @test all(isfinite, E)
     @test maximum(abs, E .- E[1]) < 1e-3 * KE
-    @test DeepMDMolly.neighbor_rebuilds(pot) > 1    # candidates were rebuilt as atoms moved
+    @test DeepMD.neighbor_rebuilds(pot) > 1    # candidates were rebuilt as atoms moved
 
     # NPT with the stochastic cell rescale barostat, which uses the virial. The target is
     # the system's own mean pressure, keeping the box near the training densities.

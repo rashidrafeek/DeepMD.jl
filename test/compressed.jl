@@ -22,10 +22,10 @@ compression_settings() = h5open(f -> (; step=read_attribute(f, "step"), extrapol
                                 COMPRESSED_REFERENCES)
 
 # The embedding networks a descriptor evaluates, tabulated or not.
-embedding_nets(d::DeepMDMolly.DescrptSeA) = d.embeddings
-embedding_nets(d::DeepMDMolly.DescrptSeR) = d.embeddings
-embedding_nets(d::DeepMDMolly.DescrptDPA1) = [d.embedding]
-embedding_nets(d::DeepMDMolly.DescrptDPA2) = [d.repinit.embedding]
+embedding_nets(d::DeepMD.DescrptSeA) = d.embeddings
+embedding_nets(d::DeepMD.DescrptSeR) = d.embeddings
+embedding_nets(d::DeepMD.DescrptDPA1) = [d.embedding]
+embedding_nets(d::DeepMD.DescrptDPA2) = [d.repinit.embedding]
 
 @testset "compressed models: $name" for name in COMPRESSED_MODELS
     (; step, extrapolate) = compression_settings()
@@ -38,7 +38,7 @@ embedding_nets(d::DeepMDMolly.DescrptDPA2) = [d.repinit.embedding]
     name in NUMPY_COMPRESSED && push!(pots, "deepmd-kit" => DeepPotential(model_path("$(name)_dp_compressed")))
     geo = name != "se_atten_v2_cmp"   # attention layers: only the type embedding is precomputed
     for (label, pot) in pots
-        @test all(net -> net isa DeepMDMolly.TabulatedNet, embedding_nets(pot.model.descriptor)) == geo
+        @test all(net -> net isa DeepMD.TabulatedNet, embedding_nets(pot.model.descriptor)) == geo
     end
     plain = DeepPotential(tree)
     # deepmd-kit 3.2's PyTorch backend tabulates gelu networks with √(2/π) in single

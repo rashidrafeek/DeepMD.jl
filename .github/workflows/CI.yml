@@ -32,7 +32,7 @@ jobs:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v2
       - name: Test companion against checkout
-        working-directory: lib/DeepMDMollyTraining
+        working-directory: lib/DeepMDTraining
         shell: julia --color=yes --project=. {0}
         run: |
           using Pkg

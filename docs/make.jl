@@ -11,18 +11,18 @@
 # On GitHub, the Documentation workflow builds them and deploys them to the gh-pages branch.
 
 using Documenter
-using DeepMDMolly
+using DeepMD
 using Molly   # loads the Molly extension, whose docstrings are in the API reference
 
-const MollyExt = Base.get_extension(DeepMDMolly, :DeepMDMollyMollyExt)
+const MollyExt = Base.get_extension(DeepMD, :DeepMDMollyExt)
 
 makedocs(;
-    modules=[DeepMDMolly, MollyExt],
-    repo=Remotes.GitHub("rashidrafeek", "DeepMDMolly.jl"),
+    modules=[DeepMD, MollyExt],
+    repo=Remotes.GitHub("rashidrafeek", "DeepMD.jl"),
     authors="Rashid Rafeek <rashidrafeek@gmail.com> and contributors",
-    sitename="DeepMDMolly.jl",
+    sitename="DeepMD.jl",
     format=Documenter.HTML(;
-        canonical="https://rashidrafeek.github.io/DeepMDMolly.jl",
+        canonical="https://rashidrafeek.github.io/DeepMD.jl",
         edit_link="main",
         prettyurls=get(ENV, "CI", "false") == "true",
     ),
@@ -51,4 +51,4 @@ makedocs(;
     ],
 )
 
-deploydocs(; repo="github.com/rashidrafeek/DeepMDMolly.jl", devbranch="main")
+deploydocs(; repo="github.com/rashidrafeek/DeepMD.jl", devbranch="main")

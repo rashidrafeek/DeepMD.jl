@@ -14,10 +14,10 @@ const SUPPORTED_MODELS = ["se_e2_a", "se_e2_a_two_side", "se_e2_r", "se_e3", "dp
                           MESSAGE_PASSING_MODELS...]
 # Models with only deepmd-kit's NumPy energies: its PyTorch backend fails to compile them.
 const ENERGY_ONLY_MODELS = ["dpa3_res_avg", "dpa3_res_incr"]
-# DEEPMDMOLLY_EXTENDED_TESTS=true adds slow checks that mostly repeat others, mainly by
+# DEEPMD_EXTENDED_TESTS=true adds slow checks that mostly repeat others, mainly by
 # compiling more models: Zygote on more message-passing models, every model through an AD
 # backend, and multithreaded evaluation of every message-passing model on every structure.
-const EXTENDED = get(ENV, "DEEPMDMOLLY_EXTENDED_TESTS", "false") == "true"
+const EXTENDED = get(ENV, "DEEPMD_EXTENDED_TESTS", "false") == "true"
 # Zygote takes a minute or two and a few hundred MB to compile each message-passing model,
 # so only these are differentiated with it.
 const ZYGOTE_MESSAGE_PASSING = EXTENDED ? ["dpa2", "dpa3_variant"] : ["dpa2"]

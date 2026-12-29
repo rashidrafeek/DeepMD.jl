@@ -1,4 +1,4 @@
-# Autodiff spike for DeepMDMolly. Checks, on the toy model in toy.jl:
+# Autodiff spike for DeepMD. Checks, on the toy model in toy.jl:
 #   1. first order: G = ∂E/∂D (forces and virial) with Zygote, Enzyme, Mooncake;
 #   2. second order: ∂θ of an energy + force + virial loss (what training needs).
 # Run: julia --project=. spike.jl

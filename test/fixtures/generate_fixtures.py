@@ -1,4 +1,4 @@
-"""Generate DeePMD reference fixtures for DeepMDMolly.
+"""Generate DeePMD reference fixtures for DeepMD.
 
 Run with deepmd-kit >= 3.2 (TensorFlow is not needed, PyTorch is):
 

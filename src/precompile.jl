@@ -287,7 +287,7 @@ end
 
 # Whether to precompile DPA-2 and DPA-3, which costs most of the precompilation time and
 # cache size; without it, their first call in a session compiles them. Set with
-# `Preferences.set_preferences!(DeepMDMolly, "precompile_message_passing" => false)` and
+# `Preferences.set_preferences!(DeepMD, "precompile_message_passing" => false)` and
 # restart Julia (PrecompileTools' own "precompile_workload" preference skips all of it).
 const PRECOMPILE_MESSAGE_PASSING = Preferences.@load_preference("precompile_message_passing", true)
 

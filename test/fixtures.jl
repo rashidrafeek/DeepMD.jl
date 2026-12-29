@@ -129,7 +129,7 @@ end
 @testset "charge and spin" begin
     (; x, cell, types) = fixture_config("small_cubic")
     pot = DeepPotential(model_path("dpa3_charge_spin"))
-    @test DeepMDMolly.charge_spin_embedding(pot.model).default == (0, 1)
+    @test DeepMD.charge_spin_embedding(pot.model).default == (0, 1)
     e = evaluate(x, cell, types, pot).energy
     @test evaluate(x, cell, types, pot; charge_spin=(0, 1)).energy == e
     @test evaluate(x, cell, types, pot; charge_spin=[0.0, 1.0]).energy == e
@@ -147,20 +147,20 @@ end
 @testset "unsupported models fail cleanly" begin
     tree = read_dp(model_path("se_e2_a"))["model"]
     tree["descriptor"]["type"] = "dpa4"
-    @test_throws "descriptor \"dpa4\" is not supported" DeepMDMolly.build_model(tree, Float64)
+    @test_throws "descriptor \"dpa4\" is not supported" DeepMD.build_model(tree, Float64)
     # Only deepmd-kit's TensorFlow backend implements tot_ener_zero, but a .dp file
     # converted from such a model keeps the flag.
     tree = read_dp(model_path("se_e2_a"))["model"]
     tree["fitting"]["tot_ener_zero"] = true
-    @test_throws "tot_ener_zero" DeepMDMolly.build_model(tree, Float64)
+    @test_throws "tot_ener_zero" DeepMD.build_model(tree, Float64)
 end
 
 @testset "model loading" begin
     model, ps, st = load_model(model_path("se_e2_a"))
     @test model.type_map == ["O", "H", "C"]
-    @test DeepMDMolly.cutoff(model) == 4.0
+    @test DeepMD.cutoff(model) == 4.0
     @test repr(DeepPotential(model_path("se_e2_a"))) == "DeepPotential(DescrptSeA, type_map=[\"O\", \"H\", \"C\"], rcut=4.0)"
-    @test DeepMDMolly.neighbor_specs(model) == (DeepMDMolly.NeighborSpec(4.0, [16, 28, 10], false),)
+    @test DeepMD.neighbor_specs(model) == (DeepMD.NeighborSpec(4.0, [16, 28, 10], false),)
     @test size(st.descriptor.davg) == (4, 54, 3)
     @test length(ps.descriptor.embeddings) == 3
     @test length(load_model(model_path("se_e2_a_two_side"))[2].descriptor.embeddings) == 9

@@ -1,13 +1,13 @@
 # Internals
 
 ```@meta
-CurrentModule = DeepMDMolly
+CurrentModule = DeepMD
 ```
 
-This page documents DeepMDMolly's internal types and functions, for contributors and
+This page documents DeepMD's internal types and functions, for contributors and
 for anyone who wants to work with the models directly. None of it is exported, and it may
 change between versions without notice. Use the names with the module prefix, as in
-`DeepMDMolly.EnergyModel`.
+`DeepMD.EnergyModel`.
 
 ## How a model is evaluated
 
@@ -41,7 +41,7 @@ An evaluation by [`evaluate`](@ref) goes through these steps:
 ## Models
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["model.jl", "linear.jl"]
 ```
@@ -49,15 +49,15 @@ Pages = ["model.jl", "linear.jl"]
 ## Descriptors
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
-Pages = [joinpath("descriptors", f) for f in readdir(pkgdir(DeepMDMolly, "src", "descriptors"))]
+Pages = [joinpath("descriptors", f) for f in readdir(pkgdir(DeepMD, "src", "descriptors"))]
 ```
 
 ## Fitting
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["fitting/energy.jl"]
 ```
@@ -65,7 +65,7 @@ Pages = ["fitting/energy.jl"]
 ## Neural network layers
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["nn/layers.jl", "nn/tabulated.jl", "nn/activations.jl"]
 ```
@@ -73,7 +73,7 @@ Pages = ["nn/layers.jl", "nn/tabulated.jl", "nn/activations.jl"]
 ## Environment matrix and exclusions
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["envmat.jl"]
 ```
@@ -81,7 +81,7 @@ Pages = ["envmat.jl"]
 ## Neighbor lists
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["neighbors.jl"]
 ```
@@ -89,15 +89,23 @@ Pages = ["neighbors.jl"]
 ## Forces and virials
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["forces.jl"]
+```
+
+## Workspaces
+
+```@autodocs
+Modules = [DeepMD]
+Public = false
+Pages = ["workspace.jl"]
 ```
 
 ## File readers
 
 ```@autodocs
-Modules = [DeepMDMolly]
+Modules = [DeepMD]
 Public = false
 Pages = ["io/dpfile.jl", "io/tfgraph.jl"]
 ```

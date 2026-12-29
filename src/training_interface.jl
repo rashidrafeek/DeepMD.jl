@@ -1,7 +1,7 @@
 # Qualified interfaces shared by the evaluator and the companion training package.
 
 """
-    DeepMDMolly.prepare_frame(model, ps, st, coords, cell, types)
+    DeepMD.prepare_frame(model, ps, st, coords, cell, types)
 
 Return owned `(; neighbors, order, context)` for a fixed training geometry.
 The result is independent of calculator caches and can be reused across weight updates.
@@ -12,7 +12,7 @@ function prepare_frame(model, ps, st, coords, cell, types)
 end
 
 """
-    DeepMDMolly.model_parameter_pullback(model, D, ctx, ps, st) -> (atom_energies, pullback)
+    DeepMD.model_parameter_pullback(model, D, ctx, ps, st) -> (atom_energies, pullback)
 
 Like [`model_pullback`](@ref), but the pullback `Δe -> Δps` gives the tangent of the
 parameters: a tree like `ps`, with `nothing` for networks the energies do not depend on.
@@ -53,7 +53,7 @@ plain_tangent(x::Union{Tuple, NamedTuple}) = map(plain_tangent, x)
 plain_tangent(x::AbstractArray) = eltype(x) <: Number ? x : map(plain_tangent, x)
 
 """
-    DeepMDMolly.model_tree(template, model, ps, st)
+    DeepMD.model_tree(template, model, ps, st)
 
 Copy an imported standard, dense se_e2_a tree and replace its trainable variables
 and statistics. Metadata is preserved. The result can be passed to `write_dp`.

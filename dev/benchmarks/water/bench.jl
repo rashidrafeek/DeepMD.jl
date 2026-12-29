@@ -1,4 +1,4 @@
-# Time DeepMDMolly on the water benchmark structures (see prepare.py), after checking its
+# Time DeepMD on the water benchmark structures (see prepare.py), after checking its
 # results against deepmd-kit's. Each evaluation computes energy, forces and virial, with a
 # fresh neighbor search (skin = 0), as deepmd-kit's Python interface does; the median of
 # 10 (after 2 warm-up evaluations) is reported. Run with threads, e.g.
@@ -6,7 +6,7 @@
 # BLAS runs on one thread unless BLAS_THREADS is set. With a csvfile, the results are also
 # written there (run.py collects these).
 
-using DeepMDMolly, HDF5, LinearAlgebra, Printf, Statistics
+using DeepMD, HDF5, LinearAlgebra, Printf, Statistics
 
 BLAS.set_num_threads(parse(Int, get(ENV, "BLAS_THREADS", "1")))
 work = abspath(get(ARGS, 1, joinpath(@__DIR__, "work")))
@@ -15,7 +15,7 @@ nthreads = Threads.nthreads()
 @printf("%d Julia threads, %d BLAS threads\n", nthreads, BLAS.get_num_threads())
 
 # The commit of the timed code, marked dirty if src/, ext/ or Project.toml differ from it.
-function code_version(dir=pkgdir(DeepMDMolly))
+function code_version(dir=pkgdir(DeepMD))
     try
         commit = readchomp(`git -C $dir rev-parse --short HEAD`)
         changed = !isempty(readchomp(`git -C $dir status --porcelain -- src ext Project.toml`))
@@ -53,7 +53,7 @@ h5open(joinpath(work, "structures.h5")) do f
 end
 
 if csvfile !== nothing
-    setup = join(["DeepMDMolly", code_version(), "Julia $VERSION", nthreads == 1 ? "1 thread" : "$nthreads threads",
+    setup = join(["DeepMD", code_version(), "Julia $VERSION", nthreads == 1 ? "1 thread" : "$nthreads threads",
                 "julia -t $nthreads BLAS_THREADS=$(BLAS.get_num_threads())"], ",")
     open(csvfile, "w") do io
         println(io, "code,version,runtime,threads,settings,model,atoms,median_ms,fastest_ms,gc_percent,",

@@ -10,7 +10,7 @@ Pkg.develop(path=dirname(@__DIR__))
 Pkg.add([Pkg.PackageSpec(name="Enzyme", version="0.13"), Pkg.PackageSpec(name="ADTypes"),
          Pkg.PackageSpec(name="HDF5")])
 
-using DeepMDMolly
+using DeepMD
 using ADTypes: AutoEnzyme
 using Test
 import Enzyme

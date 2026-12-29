@@ -1,13 +1,13 @@
 # Differences from deepmd-kit
 
-DeepMDMolly aims to give the same results as deepmd-kit. This page lists its conventions
+DeepMD aims to give the same results as deepmd-kit. This page lists its conventions
 and the few cases where results depend on details of deepmd-kit's backends. You don't
 need it to use the package; it is for checking results against deepmd-kit or other codes.
 
 ## Accuracy
 
 In double precision, energies, forces and virials agree with deepmd-kit's to about
-1e-14. DeepMDMolly's tests compare them with reference values from deepmd-kit
+1e-14. DeepMD's tests compare them with reference values from deepmd-kit
 for every supported kind of model.
 
 The exception is TensorFlow `se_atten` models with neighbors within about 0.02 Å of the
@@ -15,7 +15,7 @@ cutoff. deepmd-kit's switch function keeps only about half its digits there, and
 code rounds it differently, so forces differ by up to 1e-10 eV/Å.
 
 Models stored in single precision, such as deepmd-kit's pretrained models, are evaluated
-by deepmd-kit in single precision and by DeepMDMolly in double precision unless given
+by deepmd-kit in single precision and by DeepMD in double precision unless given
 `precision=Float32`; see [Pretrained models](@ref).
 
 ## Conventions
@@ -43,7 +43,7 @@ the share
 W_b = -\sum_i (\mathbf{r}_b - \mathbf{r}_i) \otimes \frac{\partial e_i}{\partial \mathbf{r}_b},
 ```
 
-with the positions wrapped into the cell. DeepMDMolly follows this convention, and the
+with the positions wrapped into the cell. DeepMD follows this convention, and the
 per-atom virials still add up to the total. Computing them takes three more passes
 through the model's derivatives, so `evaluate(...; atomic=true)` costs several times as
 much as an evaluation without per-atom values.
@@ -51,7 +51,7 @@ much as an evaluation without per-atom values.
 ## Results that depend on deepmd-kit's backend
 
 deepmd-kit's backends (TensorFlow, PyTorch, JAX, NumPy) evaluate a few kinds of models
-slightly differently. DeepMDMolly follows the backend that the model file comes from:
+slightly differently. DeepMD follows the backend that the model file comes from:
 TensorFlow for `.pb` files, PyTorch (and NumPy) for `.dp` files.
 
 **Atoms with more neighbors of one type than `sel` allows.** Descriptors that keep
@@ -61,7 +61,7 @@ type's slots with its nearest neighbors of that type. The other backends first k
 atom's nearest `sum(sel)` neighbors of any type, and then sort those by type, so a type
 can get fewer neighbors although more are within the cutoff. For such atoms, a `.dp`
 file made from a `.pb` file gives different results from the `.pb` file, in deepmd-kit
-as in DeepMDMolly. Models whose `sel` covers the most neighbors an atom has in practice
+as in DeepMD. Models whose `sel` covers the most neighbors an atom has in practice
 (which `dp neighbor-stat` reports) are not affected.
 
 **Empty neighbor slots in DPA-1.** In DPA-1's default `concat` mode, deepmd-kit's PyTorch
@@ -76,7 +76,7 @@ statistics (`davg`) are not zero.
 
 **DP+ZBL.** In TensorFlow DP+ZBL models, the pair table takes the descriptor's neighbor
 list, selected per type. TensorFlow also splits each pair's virial from the table between
-the two atoms; DeepMDMolly gives it to the neighbor, as for the network, so per-atom
+the two atoms; DeepMD gives it to the neighbor, as for the network, so per-atom
 virials differ while their sum agrees.
 
 **`se_e2_r` with one network per pair of types.** TensorFlow's `se_e2_r` has one
@@ -99,4 +99,4 @@ deepmd-kit 3.2's NumPy backend leaves those biases out.
 uncompressed `se_e2_a` model, deepmd-kit can use that file too. The descriptions of
 compressed models, of `se_atten`, of `se_e2_r` with one network per pair of types, of
 DP+ZBL models and of models whose `sel` was changed record TensorFlow's behavior in a
-form only DeepMDMolly reads.
+form only DeepMD reads.

@@ -1,7 +1,7 @@
 # Scratch training on deepmd-kit's water example (examples/water: 64 H2O, 192 atoms,
 # training systems data_0..2, validation system data_3), with the recipe of
 # examples/water/se_e2_a/input.json compressed to STEPS updates. Run under
-# lib/DeepMDMollyTraining's project with one Julia thread; BLAS uses BLAS_THREADS
+# lib/DeepMDTraining's project with one Julia thread; BLAS uses BLAS_THREADS
 # threads (environment variable, default 1).
 #
 #   train DATA STEPS OUTPUT_DIR [SEED [EVERY [CACHE_SETS]]]
@@ -12,7 +12,7 @@
 #   score DATA RUN_DIR
 #       Score RUN_DIR/checkpoints/step_N.dp (deepmd-kit checkpoints converted by
 #       training_water_deepmd.py convert) the same way; writes RUN_DIR/metrics.csv.
-using DeepMDMolly, DeepMDMollyTraining, LinearAlgebra, Optimisers, Random
+using DeepMD, DeepMDTraining, LinearAlgebra, Optimisers, Random
 
 const TYPE_MAP = ["O", "H"]
 const HEADER = "model,step,cumulative_fit_seconds,energy_eV_per_atom,force_eV_per_A"
@@ -55,7 +55,7 @@ function train(data, steps, output_dir, seed, every, cache_sets)
     println(csv, HEADER)
     function record(step, seconds, run)
         m = metrics(run, valid)
-        line = join(("DeepMDMolly", step, seconds, m.energy, m.forces), ',')
+        line = join(("DeepMD", step, seconds, m.energy, m.forces), ',')
         println(line)
         println(csv, line)
         flush(stdout)

@@ -1,4 +1,4 @@
-# DeepMDMolly
+# DeepMD
 
 A native Julia implementation of [deepmd-kit](https://github.com/deepmodeling/deepmd-kit)
 (DeePMD) energy models. It loads models saved in deepmd-kit's `.dp` format or as
@@ -6,7 +6,7 @@ TensorFlow frozen models (`.pb`, compressed or not) and evaluates them through t
 [AtomsCalculators](https://github.com/JuliaMolSim/AtomsCalculators.jl) interface or as a
 [Molly](https://github.com/JuliaMolSim/Molly.jl) interaction. No Python
 is needed at run time. For the Python-backed wrapper, see
-[DeepMD.jl](https://github.com/rashidrafeek/DeepMD.jl).
+[DeepMDPython.jl](https://github.com/rashidrafeek/DeepMDPython.jl).
 
 **Status:** inference with deepmd-kit's energy models:
 
@@ -38,30 +38,30 @@ error naming them.
 In DPA-1's default `concat` mode, deepmd-kit's PyTorch and NumPy backends give the empty
 neighbor slots the type embedding of the structure's first atom, so the energy depends
 slightly on which atom comes first. Its TensorFlow backend gives them a zero type
-embedding instead. DeepMDMolly does the same as the backend the model comes from.
+embedding instead. DeepMD does the same as the backend the model comes from.
 DPA-2's first block, a DPA-1 block, does the same.
 
 In DPA-2 and DPA-3, each layer passes atom features to the neighbors, so an atom's energy
 depends on atoms beyond the cutoff. These models are evaluated on the whole structure at
 once, layer by layer. deepmd-kit's per-atom virials for them give each atom a share that
 depends on the positions of the atoms whose energies it affects, with positions wrapped
-into the cell; DeepMDMolly follows that convention, which costs three more backward
+into the cell; DeepMD follows that convention, which costs three more backward
 passes when per-atom virials are requested.
 
 ## Installation
 
-DeepMDMolly is not registered yet. It needs Julia 1.10 or later. Install it from its
+DeepMD is not registered yet. It needs Julia 1.10 or later. Install it from its
 repository:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/rashidrafeek/DeepMDMolly.jl")
+Pkg.add(url="https://github.com/rashidrafeek/DeepMD.jl")
 ```
 
 The Molly interface loads with `using Molly`.
 
 CPU training of dense `se_e2_a` models is available through the companion
-[DeepMDMollyTraining package](lib/DeepMDMollyTraining/README.md). It supports
+[DeepMDTraining package](lib/DeepMDTraining/README.md). It supports
 fine-tuning, scratch initialization, DeePMD NPY datasets, deepmd-kit's
 learning-rate and loss-prefactor schedules, resumable optimization and export to
 `.dp` for use with this evaluator and deepmd-kit.
@@ -88,22 +88,22 @@ learning-rate and loss-prefactor schedules, resumable optimization and export to
 
 - **`.pb`**: TensorFlow frozen models, read directly (no TensorFlow needed), including
   models compressed with `dp compress`. Their embedding networks are tables, which
-  DeepMDMolly evaluates as deepmd-kit does. The graph must embed its training script,
+  DeepMD evaluates as deepmd-kit does. The graph must embed its training script,
   as graphs frozen by deepmd-kit 2.2 and 3.x do. `read_pb` returns the model tree;
   `write_dp(path, read_pb("model.pb"))` saves an uncompressed se_e2_a model as a `.dp`
   file that deepmd-kit can use too. (deepmd-kit's own `dp convert-backend` drops a
   compressed model's tables, leaving a `.dp` without embedding networks.) A TensorFlow
   `se_atten` model's tree describes TensorFlow's version of the descriptor, which only
-  DeepMDMolly reads. Models whose `sel` was changed after training (`dp train
+  DeepMD reads. Models whose `sel` was changed after training (`dp train
   --init-frz-model` with another `sel`) are read too; as in deepmd-kit, their descriptor
   is still divided by the original number of neighbor slots, which deepmd-kit's other
   backends cannot represent.
 
   A few TensorFlow models evaluate differently in deepmd-kit's other backends, so their
-  trees are DeepMDMolly's own: `se_e2_r` with one network per pair of types (deepmd-kit's
+  trees are DeepMD's own: `se_e2_r` with one network per pair of types (deepmd-kit's
   PyTorch backend only has one per neighbor type) and DP+ZBL, whose pair table takes the
   descriptor's neighbor list. TensorFlow's DP+ZBL splits each pair's virial from the table
-  between its two atoms; DeepMDMolly gives it to the neighbor, as for the network, so
+  between its two atoms; DeepMD gives it to the neighbor, as for the network, so
   per-atom virials differ while their sum agrees. With `exclude_types`, TensorFlow empties
   the whole section of an excluded neighbor type, empty slots included, where the other
   backends only remove real neighbors; this matters when `davg` is not zero.
@@ -111,9 +111,9 @@ learning-rate and loss-prefactor schedules, resumable optimization and export to
   deepmd-kit's backends select neighbors differently when an atom has more neighbors of
   one type than `sel` allows. TensorFlow then still fills the other types' slots with
   their nearest neighbors; the other backends fill them only from the atom's nearest
-  `sum(sel)` neighbors of any type. DeepMDMolly follows the backend of the file. For such
+  `sum(sel)` neighbors of any type. DeepMD follows the backend of the file. For such
   atoms, a `.dp` file made from a `.pb` (with `write_dp` or `dp convert-backend`) gives
-  different results from the `.pb`, in deepmd-kit as in DeepMDMolly.
+  different results from the `.pb`, in deepmd-kit as in DeepMD.
 
 ### Pretrained models
 
@@ -148,7 +148,7 @@ backend, on the same machine, ran out of memory at 320, 135, 40 and 625 atoms.
 ### AtomsCalculators
 
 ```julia
-using DeepMDMolly, AtomsBase, AtomsCalculators, Unitful
+using DeepMD, AtomsBase, AtomsCalculators, Unitful
 
 pot = DeepPotential("model.dp")
 box = ([10.0, 0, 0]u"Å", [0, 10.0, 0]u"Å", [0, 0, 10.0]u"Å")
@@ -162,7 +162,7 @@ periodic or fully nonperiodic.
 ### Molly
 
 ```julia
-using Molly, DeepMDMolly
+using Molly, DeepMD
 
 pot = DeepPotential("model.dp")
 sys = System(; atoms, coords, boundary, velocities,
@@ -209,7 +209,7 @@ take effect on the next evaluation.
 ### GPUs
 
 ```julia
-using CUDA, DeepMDMolly
+using CUDA, DeepMD
 
 pot = DeepPotential("model.dp"; precision=Float32, device=CuArray)
 r = evaluate(coords, cell, types, pot)
@@ -254,7 +254,7 @@ and 1.4 s on the same system (`scaling.jl dpa1`).
 
 On deepmd-kit's se_e2_a water example with 12288 atoms, a force evaluation takes 3.9 s on
 6 threads, against 7.1 s with deepmd-kit's Python interface (TensorFlow); for the
-compressed model, 0.93 s against 3.0 s. DeepMDMolly is faster from 1536 atoms on, and for
+compressed model, 0.93 s against 3.0 s. DeepMD is faster from 1536 atoms on, and for
 the compressed model at every size; for 192 atoms with the plain model it is 1.5 to 1.9
 times slower. See [dev/benchmarks/water](dev/benchmarks/water/README.md) for the full
 comparison; `run.py` there repeats it from scratch and records the results.
@@ -278,7 +278,7 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 TensorFlow models (plain and compressed), with reference outputs from deepmd-kit, so the
 tests need no Python. One test reruns the fixture comparison on 4 threads in a
 subprocess. The tests take about 17 minutes on a laptop, mostly compiling. With the
-environment variable `DEEPMDMOLLY_EXTENDED_TESTS=true`, checks that mostly repeat others
+environment variable `DEEPMD_EXTENDED_TESTS=true`, checks that mostly repeat others
 run too (Zygote on more message-passing models, every model through an AD backend, every
 model on 4 threads), for about 2 minutes more. Enzyme takes minutes to install and
 compile, so it is not a test dependency; its tests run separately, in a temporary

@@ -1,6 +1,6 @@
-using DeepMDMollyTraining, DeepMDMolly, Optimisers, Random, Test, LinearAlgebra
+using DeepMDTraining, DeepMD, Optimisers, Random, Test, LinearAlgebra
 import HDF5, NPZ
-const Training = DeepMDMollyTraining
+const Training = DeepMDTraining
 const ROOT = normpath(joinpath(@__DIR__, "../../.."))
 const MODEL = joinpath(ROOT, "test/fixtures/models/lj_binary.dp")
 
@@ -70,7 +70,7 @@ end
     large = labeled(teacher, x, [1, 2, 2, 1, 1, 2]; cell=[7.0 0 0; 0 7.5 0; 0.3 0 8.0])
     full = (; energy=0.7, forces=1.3, virial=0.4)
     energy = (; energy=1.0, forces=0.0, virial=0.0)
-    key = :DeepMDMollyTraining_workspaces
+    key = :DeepMDTraining_workspaces
     function fresh(frame, weights)
         delete!(task_local_storage(), key)
         Training.frame_gradient(initial, frame, weights)
@@ -99,12 +99,16 @@ end
               TrainingFrame(x, nothing, types; energy=-1.2)]
     task_rng = Random.default_rng()
     expected_rng = copy(task_rng)
+    explicit_rng = copy(expected_rng)
     kwargs = (; loss=energy_only, batchsize=2)
     partial = fit(initial, frames; steps=1, rng=task_rng, kwargs...)
     @test partial.rng isa Xoshiro
-    @test task_rng == expected_rng
     @test sort(partial.permutation) == [1, 3, 5]
     @test partial.cursor == 3
+    # An explicit RNG is copied and left unchanged (default_rng() itself advances when
+    # Threads.@spawn starts tasks on multiple threads).
+    fit(initial, frames; steps=1, rng=explicit_rng, kwargs...)
+    @test explicit_rng == expected_rng
     full = fit(initial, frames; steps=5, rng=expected_rng, kwargs...)
     mktempdir() do dir
         checkpoint = save_checkpoint(joinpath(dir, "sparse.h5"), partial)
