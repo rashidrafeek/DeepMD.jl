@@ -86,6 +86,10 @@ metadata changed.
 Exports preserve imported metadata and replace network weights, optional
 bias/time-step arrays, descriptor statistics and both output bias fields.
 They can be loaded directly by `DeepPotential("fitted.dp")`.
+Scratch-initialized exports write the `deepmd-kit` 3.2 `.dp` schema
+(`Layer @version 2`, `Fitting @version 4`), so loading them back into
+`deepmd-kit` requires `deepmd-kit >= 3.2`; `warmstart` exports preserve
+the imported model's schema metadata.
 
 Checkpoints use HDF5 with a format version, package/Julia versions, checksum
 and a Julia Serialization payload. They contain the architecture, weights,
