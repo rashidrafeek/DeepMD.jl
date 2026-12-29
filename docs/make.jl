@@ -39,6 +39,7 @@ makedocs(;
         "Guides" => [
             "Model files" => "guides/models.md",
             "Evaluating with arrays" => "guides/evaluate.md",
+            "Training models" => "guides/training.md",
             "Performance" => "guides/performance.md",
             "Differences from deepmd-kit" => "guides/deepmd_kit.md",
             "Troubleshooting" => "guides/troubleshooting.md",

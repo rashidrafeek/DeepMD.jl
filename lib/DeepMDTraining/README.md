@@ -2,6 +2,8 @@
 
 CPU Float64 and Float32 training of standard, uncompressed se_e2_a energy potentials.
 The companion package uses DeepMD's energy model and geometry conventions.
+See also the [Training models guide](https://rashidrafeek.github.io/DeepMD.jl/dev/guides/training/)
+in the main documentation.
 
 From this directory, link the checkout and install dependencies.
 

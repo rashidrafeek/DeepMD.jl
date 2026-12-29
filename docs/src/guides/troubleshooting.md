@@ -107,6 +107,25 @@ On Julia 1.13, Zygote fails on DeepMD's code once Molly is loaded. This only aff
 `backend=AutoZygote()`; the default backend (`backend=nothing`) works. See
 [Derivatives](@ref).
 
+## CUDA errors on Pascal and older GPUs
+
+CUDA 13 dropped support for Pascal and older NVIDIA GPUs. After `using CUDA`, run
+`CUDA.set_runtime_version!(v"12.9")` once in the environment and restart Julia.
+
+## Out of memory with DPA-2 or DPA-3
+
+Message-passing models store intermediate layer features for force evaluations. To cut
+memory usage, pass `precision=Float32`, use `forces=false` (or `potential_energy`) when
+forces are not needed, and avoid `atomic=true` unless you need per-atom virials. See
+[Message-passing models](@ref) for system-size limits.
+
+## Precompilation takes a long time
+
+Most of DeepMD's precompilation time and cache size goes to DPA-2 and DPA-3. If you do
+not use them, disable their precompilation with
+`Preferences.set_preferences!(DeepMD, "precompile_message_passing" => false)` and restart
+Julia. See [The first call](@ref).
+
 ## Reporting a problem
 
 If you find a bug or a model that gives different results from deepmd-kit, please open an

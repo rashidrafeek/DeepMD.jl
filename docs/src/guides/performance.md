@@ -25,6 +25,10 @@ neighbor candidates (below) runs one call at a time, and the candidates are thos
 last structure, so calls on different structures search again each time. To evaluate
 several structures at once, give each its own potential.
 
+On the CPU, each worker task reuses temporary arrays through a `DeepMD.Workspace` to
+reduce garbage collection, and `se_e2_a` evaluates identical padded neighbor slots once
+per distinct input instead of repeating the embedding network on every empty slot.
+
 ## Neighbor lists
 
 Every evaluation needs each atom's neighbors within the cutoff. To find them faster, the
@@ -57,6 +61,22 @@ pair tables and ZBL weights run on the CPU. Consumer GPUs are much slower in dou
 precision, so use `precision=Float32` there; displacements are still computed from
 double-precision positions, so single precision costs no accuracy far from the origin.
 DeepMD has no CUDA dependency of its own; only CUDA.jl has been tested.
+
+On a GTX 1070 Ti (8 GB, `Float32`), a force evaluation of an SrTiO₃ supercell took:
+
+| Model | 625 atoms | 1080 atoms | 2560 atoms | Largest that fit |
+|:------|----------:|-----------:|-----------:|:-----------------|
+| DPA-3.3-1M | 0.84 s | 1.6 s | 4.6 s | 3645 atoms, 7.1 s |
+| DPA-3.1-3M | 2.5 s | 4.6 s | 13.9 s | 2560 atoms |
+| DPA-3.2-5M | 3.6 s | 7.5 s | — | 1715 atoms, 13.7 s |
+| DPA-2.4-7M | 0.67 s | 1.1 s | 3.3 s | 3645 atoms, 4.4 s (largest tried) |
+
+That is 6 to 11 times faster than the laptop CPU figures under
+[Message-passing models](@ref).
+
+!!! note "Pascal and older GPUs"
+    CUDA 13 dropped Pascal and older GPUs. After `using CUDA`, run
+    `CUDA.set_runtime_version!(v"12.9")` once in the environment and restart Julia.
 
 ## Compressed models
 
@@ -92,6 +112,13 @@ DPA-1's attention layers cost more: the small `dpa1` test model (54 neighbor slo
 attention layers) takes about 1.4 s on 6 threads for 2862 atoms, where a small `se_e2_a`
 model takes 120 ms.
 
+For CPU training benchmarks of dense `se_e2_a` models (Ar/Kr and 192-atom liquid water,
+where `DeepMDTraining` is 1.19× faster per update than deepmd-kit 3.0.1's PyTorch
+backend on one Broadwell core), see [Training models](@ref),
+[TRAINING\_BENCHMARK.md](https://github.com/rashidrafeek/DeepMD.jl/blob/main/dev/TRAINING_BENCHMARK.md)
+and
+[WATER\_TRAINING\_BENCHMARK.md](https://github.com/rashidrafeek/DeepMD.jl/blob/main/dev/WATER_TRAINING_BENCHMARK.md).
+
 ## Message-passing models
 
 DPA-2 and DPA-3 run several layers over every pair of neighbors (and, in DPA-3, every
@@ -109,6 +136,17 @@ on 6 threads, about 1.6 times faster than deepmd-kit 3.2's PyTorch backend.
   one whose `sel` fits the structure closely.
 - Per-atom virials (`atomic = true`) take three more passes through the derivatives; ask
   for them only when needed.
+
+For deepmd-kit's pretrained models, `precision=Float32` makes evaluations 1.6 to 1.9
+times faster with less memory. Memory limits the largest system: the DPA-3 models keep
+every layer's features for the forces, about 0.2 MB per atom and layer in single
+precision. On a laptop (6 threads, 4.5 GB), the largest SrTiO₃ supercells that fit took,
+per force evaluation in `Float32`:
+
+- **DPA-3.3-1M:** 49 s for 2560 atoms (deepmd-kit 3.2 PyTorch ran out of memory at 320);
+- **DPA-3.1-3M:** 32 s for 1080 atoms (deepmd-kit ran out of memory at 135);
+- **DPA-3.2-5M:** 21 s for 625 atoms (deepmd-kit ran out of memory at 40);
+- **DPA-2.4-7M:** 49 s for 3645 atoms, 2.1 GB (deepmd-kit ran out of memory at 625).
 
 ## Derivatives
 

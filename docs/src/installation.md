@@ -67,6 +67,21 @@ compiling:
 Pkg.test("DeepMD")
 ```
 
+For extended tests, Enzyme tests, GPU tests and the companion training tests, see
+[Development and testing](@ref).
+
+## GPU support
+
+DeepMD has no CUDA dependency of its own. To run models on an NVIDIA GPU, install
+[CUDA.jl](https://github.com/JuliaGPU/CUDA.jl) in your environment and pass
+`device=CuArray, precision=Float32` to [`DeepPotential`](@ref):
+
+```julia
+Pkg.add("CUDA")
+```
+
+See [GPUs](@ref) for details and CUDA 12 instructions for Pascal and older GPUs.
+
 ## Use several threads
 
 DeepMD evaluates models in parallel on Julia's threads. Julia starts with one thread
@@ -83,9 +98,7 @@ Check with `Threads.nthreads()`. See [Performance](@ref) for more.
 
 DeepMD evaluates models trained with
 [deepmd-kit](https://github.com/deepmodeling/deepmd-kit) (for CPU training of dense
-`se_e2_a` models in Julia, see the companion
-[DeepMDTraining](https://github.com/rashidrafeek/DeepMD.jl/tree/main/lib/DeepMDTraining)
-package). You can
+`se_e2_a` models in Julia, see [Training models](@ref)). You can
 train your own with deepmd-kit, or use one trained by others (for example from
 [AIS Square](https://www.aissquare.com/)) if its descriptor is supported. deepmd-kit's
 pretrained models, such as DPA-3.1-3M, cover the whole periodic table; see

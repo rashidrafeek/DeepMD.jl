@@ -38,8 +38,8 @@ r.forces
 To find the types from element names, look them up in the type map:
 
 ```@example arrays
-type_map = pot.model.type_map
-types = [findfirst(==(el), type_map) for el in ["Ar", "Kr", "Ar"]]
+tm = DeepMD.type_map(pot)
+types = [findfirst(==(el), tm) for el in ["Ar", "Kr", "Ar"]]
 ```
 
 The same atoms in a periodic cubic cell with sides of 10 Å:
@@ -70,6 +70,14 @@ other atoms too, and the per-atom virials follow deepmd-kit's convention for div
 virial among atoms (see [Differences from deepmd-kit](@ref)). This takes three more
 passes through the model's derivatives, so ask for `atomic = true` only when you need the
 per-atom values.
+
+`evaluate` also accepts an AtomsBase system directly with the same keywords, which is
+useful when you want per-atom energies/virials or `forces = false` without converting
+to plain arrays:
+
+```julia
+r = evaluate(sys, pot; atomic=true)
+```
 
 ## Energy only
 

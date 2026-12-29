@@ -27,6 +27,9 @@ The printed summary tells us three things about the model:
 - its cutoff radius `rcut`, in Å: each atom's energy depends on the neighbors within
   this distance.
 
+Programmatically, `DeepMD.type_map(pot)` returns the type map and `DeepMD.cutoff(pot)`
+returns the cutoff radius in Å.
+
 ## Build a structure
 
 [AtomsBase](https://github.com/JuliaMolSim/AtomsBase.jl) describes structures as lists of
@@ -120,6 +123,11 @@ DeepMD handles fully periodic and fully nonperiodic structures; a structure peri
 in only some directions (a slab) must be made periodic in all three, with enough vacuum
 between the images.
 
+If your structure uses different atom names or isotopes (such as `:D` for deuterium or
+`:Ow` for water oxygen), pass a `species` mapping when loading the model, e.g.
+`DeepPotential(model_file; species=Dict(:D => "H", :Ow => "O"))`. See
+[Troubleshooting](@ref) for details.
+
 ## Structures from files
 
 Real structures usually come from files. The
@@ -140,3 +148,5 @@ AtomsCalculators.potential_energy(sys, pot)
 - [Evaluating with arrays](@ref): per-atom energies and virials, and plain arrays in Å
   and eV.
 - [Model files](@ref): use your own model.
+- [Performance](@ref): run on multiple threads or a GPU.
+- [Training models](@ref): fine-tune or train dense `se_e2_a` models on the CPU.

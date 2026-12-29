@@ -24,9 +24,7 @@ several layers, so an atom's energy depends on atoms further away too.
 
 [deepmd-kit](https://github.com/deepmodeling/deepmd-kit) trains these models, and
 DeepMD focuses on evaluating them from Julia. For training dense `se_e2_a` models
-directly on the CPU (fine-tuning or from scratch), see the companion
-[DeepMDTraining](https://github.com/rashidrafeek/DeepMD.jl/tree/main/lib/DeepMDTraining)
-package.
+directly on the CPU (fine-tuning or from scratch), see [Training models](@ref).
 
 ## Features
 
@@ -49,6 +47,8 @@ package.
 - Fast, with hand-written derivatives and multithreading: in a benchmark on deepmd-kit's
   water example, it is faster than deepmd-kit's Python interface from about 1500 atoms
   (see [Performance](@ref)).
+- Supports CPU fine-tuning and scratch training of dense `se_e2_a` models through the
+  companion `DeepMDTraining` package (see [Training models](@ref)).
 
 ## A first example
 
@@ -73,13 +73,19 @@ comes with the package, so you can run every line yourself.
 
 ## Where to go next
 
-- [Installation](@ref): install Julia and DeepMD, and get a model.
+- [Installation](@ref): install Julia, DeepMD and optional GPU support, and get a model.
 - [Getting started](@ref): evaluate a model on a structure.
 - [Molecular dynamics with Molly](@ref): run a simulation.
-- [Model files](@ref): which models are supported and how to convert them.
+- [Model files](@ref): which models are supported, compression and pretrained models.
 - [Evaluating with arrays](@ref): a lower-level interface with per-atom energies and
   virials, mirroring deepmd-kit's `DeepPot.eval`.
+- [Training models](@ref): fine-tune or train dense `se_e2_a` models on the CPU with
+  `DeepMDTraining`.
+- [Performance](@ref): threads, neighbor lists, GPUs, timings and memory usage.
+- [Differences from deepmd-kit](@ref): accuracy, conventions and backend nuances.
+- [Troubleshooting](@ref): common errors and fixes.
 - [Public API](@ref): every exported function and type.
+- [Internals](@ref): architecture, internal docstrings and running the test suites.
 
 ## Related packages
 

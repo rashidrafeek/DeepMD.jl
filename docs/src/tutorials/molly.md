@@ -202,5 +202,9 @@ simulate!(sys, thermostat, 10_000; rng)
 - Models with frame or atomic parameters, or a total charge and spin, take them when the
   potential is created: `DeepPotential(path; fparam=[...], aparam=..., charge_spin=(0, 1))`.
   See [Evaluating with arrays](@ref).
+- If your `AtomData` element strings differ from the model's type map, map them with
+  `DeepPotential(path; species=Dict(:Ow => "O"))`.
+- A GPU-backed `DeepPotential(path; device=CuArray, precision=Float32)` works directly in
+  Molly; see [GPUs](@ref).
 - Molly has many more simulators, loggers and analysis tools; see
   [Molly's documentation](https://juliamolsim.github.io/Molly.jl/stable/).

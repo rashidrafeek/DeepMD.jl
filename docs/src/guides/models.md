@@ -62,22 +62,23 @@ properties (dipoles, polarizabilities, densities of states), models of magnetic 
 (deepmd-kit's `spin` models) and DPA-4 are not supported yet. A model with an unsupported
 feature fails to load with an error that names it.
 
-| Descriptor | Description | `.dp` | `.pb` |
-|:-----------|:------------|:-----:|:-----:|
-| `se_e2_a` | two-body embedding of radial and angular information (DeepPot-SE) | ✓ | ✓, also compressed |
-| `se_e2_r` | two-body embedding of radial information only | ✓ | ✓, also compressed |
-| `se_e3` | three-body embedding of angles | ✓ | ✓, also compressed |
-| `se_e3_tebd` | `se_e3` with type embedding | ✓ | — |
-| `dpa1`, `se_atten`, `se_atten_v2` | DPA-1: attention over neighbors, with type embedding | ✓ | `se_atten` (see below) |
-| `dpa2` | DPA-2: a DPA-1 block, an optional three-body block, and repformer layers that pass messages between neighbors | ✓ | — |
-| `dpa3` | DPA-3: repflow layers that update atom, pair and angle features | ✓ | — |
-| `hybrid` | a combination of the above | ✓ | of `se_e2_a`, `se_e2_r` and `se_e3` |
+| Descriptor | Description | `.dp` | `.pb` | Compression |
+|:-----------|:------------|:-----:|:-----:|:-----------:|
+| `se_e2_a` | two-body embedding of radial and angular information (DeepPot-SE) | ✓ | ✓ | `.dp`, `.pb`, [`compress`](@ref) |
+| `se_e2_r` | two-body embedding of radial information only | ✓ | ✓ | `.dp`, `.pb`, [`compress`](@ref) |
+| `se_e3` | three-body embedding of angles | ✓ | ✓ | `.pb` |
+| `se_e3_tebd` | `se_e3` with type embedding | ✓ | — | — |
+| `dpa1`, `se_atten`, `se_atten_v2` | DPA-1: attention over neighbors, with type embedding | ✓ | `se_atten` (see below) | `.dp`, [`compress`](@ref) (strip mode) |
+| `dpa2` | DPA-2: a DPA-1 block, an optional three-body block, and repformer layers that pass messages between neighbors | ✓ | — | [`compress`](@ref) (repinit, strip mode) |
+| `dpa3` | DPA-3: repflow layers that update atom, pair and angle features | ✓ | — | — |
+| `hybrid` | a combination of the above | ✓ | of `se_e2_a`, `se_e2_r` and `se_e3` | per sub-descriptor |
 
-Compressed `.dp` files, made by deepmd-kit's `dp --dp compress`, load directly for
-`se_e2_a`, `se_e2_r`, DPA-1 and `se_atten_v2`. deepmd-kit cannot write other compressed
-models as `.dp` files (its PyTorch backend keeps DPA-2's tables inside the `.pth` file),
-so compress those, DPA-2 among them, with DeepMD instead: see
-[Compressing models](@ref). `se_e3_tebd` and DPA-3 cannot be compressed. From TensorFlow,
+Compressed `.dp` files from deepmd-kit (`dp --dp compress`) load directly for `se_e2_a`,
+`se_e2_r`, DPA-1 and `se_atten_v2`; compressed `.pb` files from `dp compress` load
+directly for `se_e2_a`, `se_e2_r` and `se_e3`. deepmd-kit cannot write compressed DPA-2
+models as `.dp` files (its PyTorch backend keeps the tables inside `.pth`), so compress
+those with DeepMD's [`compress`](@ref) instead; see [Compressing models](@ref).
+`se_e3_tebd` and DPA-3 cannot be compressed. From TensorFlow,
 `se_atten` is supported in its default `concat` mode, without `smooth_type_embedding`,
 `attn_mask` or `exclude_types`. DPA-3 models may use dynamic neighbor selection
 (`use_dynamic_sel`), sequential updates, the exponential switch function, and an
@@ -138,6 +139,8 @@ Some of them take the structure's total charge and spin multiplicity: DPA-3.3-1M
 `fparam=[charge, multiplicity]`. Both default to a neutral singlet, `(0, 1)`; see
 [Total charge and spin](@ref).
 
+See [Performance](@ref) for CPU and GPU timings and memory requirements of these models.
+
 ## Precision
 
 Models are evaluated in double precision (`Float64`) by default, whatever precision they
@@ -147,7 +150,15 @@ were trained in. To evaluate in single precision instead:
 pot = DeepPotential("model.dp"; precision=Float32)
 ```
 
+Displacements are still computed from double-precision coordinates and cell vectors, so
+single precision loses no accuracy far from the origin. On pretrained DPA-2 and DPA-3
+models, `precision=Float32` is about 1.6 to 1.9 times faster and uses less memory than
+`Float64`; see [Performance](@ref).
+
 ## Looking inside a model file
+
+For an already-loaded [`DeepPotential`](@ref), `DeepMD.type_map(pot)` and
+`DeepMD.cutoff(pot)` return the type map and cutoff radius directly.
 
 [`read_dp`](@ref) and [`read_pb`](@ref) return a model's description as a nested
 dictionary, the same for both formats. This is useful to check a model's type map,
@@ -195,7 +206,9 @@ the outputs continue linearly. deepmd-kit records the distance in models it trai
 (PyTorch models converted with `dp convert-backend` keep it), and `compress` uses that
 when `min_nbor_dist` is not given; otherwise compute it from the training data.
 Compressed models agree with deepmd-kit's compressed models and differ from the original
-by the tables' error, typically 1e-7 eV per atom or less. DPA-1 and `se_atten_v2` models
+by the tables' error, typically 1e-7 eV per atom or less. Unlike deepmd-kit,
+[`compress`](@ref) also tabulates networks with `resnet_dt` and any supported activation
+function. DPA-1 and `se_atten_v2` models
 with attention layers are not changed (deepmd-kit only precomputes their type
 embeddings).
 

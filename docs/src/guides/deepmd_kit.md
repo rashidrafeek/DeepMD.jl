@@ -99,4 +99,7 @@ deepmd-kit 3.2's NumPy backend leaves those biases out.
 uncompressed `se_e2_a` model, deepmd-kit can use that file too. The descriptions of
 compressed models, of `se_atten`, of `se_e2_r` with one network per pair of types, of
 DP+ZBL models and of models whose `sel` was changed record TensorFlow's behavior in a
-form only DeepMD reads.
+form only DeepMD reads. Passing a tree from [`read_pb`](@ref) directly to
+[`DeepPotential`](@ref) or [`load_model`](@ref) applies `.dp` (non-TensorFlow) neighbor
+and exclusion rules unless its node carries TensorFlow metadata (such as `se_atten` and
+DP+ZBL); pass the `.pb` file path directly to preserve exact TensorFlow behavior.
